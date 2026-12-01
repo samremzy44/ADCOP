@@ -1,0 +1,72 @@
+name: Build and deploy ADCOP to Azure Web App
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: adcop_prototype/adcop_prototype/requirements.txt
+
+      - name: Install application dependencies
+        working-directory: adcop_prototype/adcop_prototype
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --target=".python_packages/lib/site-packages" -r requirements.txt
+
+      - name: Validate Python source and tests
+        working-directory: adcop_prototype/adcop_prototype
+        env:
+          ADCOP_ENV: development
+          ADCOP_DB: ${{ runner.temp }}/adcop-ci.sqlite3
+          PYTHONPATH: .python_packages/lib/site-packages
+        run: |
+          python -m compileall -q app adcop tests simulate.py server.py chat.py benchmark.py
+          python -m unittest discover -s tests -v
+          python -c "from app.main import app; assert '/webhook' in app.openapi()['paths']"
+          bash -n startup.sh
+
+      - name: Upload deployment package
+        uses: actions/upload-artifact@v4
+        with:
+          name: adcop-python-app
+          path: adcop_prototype/adcop_prototype/
+          include-hidden-files: true
+
+  deploy:
+    runs-on: ubuntu-latest
+    needs: build
+    permissions:
+      contents: none
+    environment:
+      name: Production
+      url: ${{ steps.deploy-to-webapp.outputs.webapp-url }}
+    steps:
+      - name: Download deployment package
+        uses: actions/download-artifact@v4
+        with:
+          name: adcop-python-app
+
+      - name: Deploy to Azure Web App
+        id: deploy-to-webapp
+        uses: azure/webapps-deploy@v3
+        with:
+          app-name: ${{ vars.AZURE_WEBAPP_NAME }}
+          publish-profile: ${{ secrets.AZURE_WEBAPP_PUBLISH_PROFILE }}
+          package: .
+          startup-command: bash startup.sh

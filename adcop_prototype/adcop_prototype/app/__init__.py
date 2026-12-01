@@ -1,0 +1,1 @@
+"""ADCOP application package."""
