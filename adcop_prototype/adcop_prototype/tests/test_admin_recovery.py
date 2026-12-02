@@ -1,0 +1,167 @@
+from contextlib import closing, redirect_stdout
+from io import StringIO
+import sqlite3
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+APP_DIR = Path(__file__).resolve().parents[1]
+if str(APP_DIR) not in sys.path:
+    sys.path.insert(0, str(APP_DIR))
+
+import simulate
+from backup_db import create_backup
+import reset_admin
+from reset_admin import update_admin_credentials
+
+
+class AdminRecoveryTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.original_db_path = simulate.DB_PATH
+        simulate.DB_PATH = str(Path(self.temp_dir.name) / "test.sqlite3")
+        self.original_recovery_db_path = reset_admin.DB_PATH
+        reset_admin.DB_PATH = simulate.DB_PATH
+        with closing(sqlite3.connect(simulate.DB_PATH)) as connection, connection:
+            connection.executescript(
+                """
+                CREATE TABLE users(
+                    id INTEGER PRIMARY KEY,
+                    username TEXT UNIQUE NOT NULL,
+                    display_name TEXT NOT NULL,
+                    password_hash TEXT NOT NULL,
+                    role TEXT NOT NULL,
+                    grade INTEGER,
+                    active INTEGER NOT NULL DEFAULT 1,
+                    created_at TEXT NOT NULL
+                );
+                CREATE TABLE audit(
+                    id INTEGER PRIMARY KEY,
+                    user_id INTEGER,
+                    action TEXT NOT NULL,
+                    details TEXT,
+                    created_at TEXT NOT NULL
+                );
+                INSERT INTO users(
+                    username, display_name, password_hash, role, created_at
+                ) VALUES(
+                    'existing_admin', 'Administrator', 'old-hash', 'admin', 'now'
+                );
+                """
+            )
+
+    def tearDown(self):
+        simulate.DB_PATH = self.original_db_path
+        reset_admin.DB_PATH = self.original_recovery_db_path
+        self.temp_dir.cleanup()
+
+    def test_password_reset_hashes_password_and_audits_action(self):
+        password = "correct horse battery staple 27"
+
+        username = update_admin_credentials("EXISTING_ADMIN", password)
+
+        self.assertEqual(username, "existing_admin")
+        with closing(sqlite3.connect(simulate.DB_PATH)) as connection:
+            stored_hash, active = connection.execute(
+                "SELECT password_hash, active FROM users WHERE username=?",
+                (username,),
+            ).fetchone()
+            action = connection.execute(
+                "SELECT action FROM audit WHERE user_id=1"
+            ).fetchone()[0]
+        self.assertNotEqual(stored_hash, password)
+        self.assertTrue(simulate.verify_password(password, stored_hash))
+        self.assertEqual(active, 1)
+        self.assertEqual(action, "administrator_password_reset")
+
+    def test_can_change_admin_username(self):
+        username = update_admin_credentials(
+            "existing_admin",
+            "correct horse battery staple 27",
+            "new_admin",
+        )
+
+        self.assertEqual(username, "new_admin")
+        with closing(sqlite3.connect(simulate.DB_PATH)) as connection:
+            role = connection.execute(
+                "SELECT role FROM users WHERE username=?",
+                (username,),
+            ).fetchone()[0]
+        self.assertEqual(role, "admin")
+
+    def test_reset_cli_accepts_username_instead_of_number(self):
+        password = "correct horse battery staple 27"
+        output = StringIO()
+        with patch(
+            "builtins.input",
+            side_effect=["existing_admin", "", password, password],
+        ), redirect_stdout(output):
+            reset_admin.main()
+
+        self.assertIn("password input will be visible", output.getvalue())
+        self.assertIn("First entry received", output.getvalue())
+        self.assertIn("Confirmation received. Saving credentials", output.getvalue())
+        with closing(sqlite3.connect(simulate.DB_PATH)) as connection:
+            stored_hash = connection.execute(
+                "SELECT password_hash FROM users WHERE username='existing_admin'"
+            ).fetchone()[0]
+        self.assertTrue(simulate.verify_password(password, stored_hash))
+
+    def test_reset_cli_rejects_unknown_account_selection(self):
+        with patch("builtins.input", return_value="unknown_admin"), redirect_stdout(
+            StringIO()
+        ):
+            with self.assertRaisesRegex(
+                SystemExit, "Choose a displayed number or an administrator username"
+            ):
+                reset_admin.main()
+
+    def test_reset_refuses_non_admin_username(self):
+        with closing(sqlite3.connect(simulate.DB_PATH)) as connection, connection:
+            connection.execute(
+                """
+                INSERT INTO users(
+                    username, display_name, password_hash, role, created_at
+                ) VALUES('learner_user', 'Learner', 'old-hash', 'learner', 'now')
+                """
+            )
+
+        with self.assertRaisesRegex(ValueError, "non-administrator"):
+            update_admin_credentials("learner_user", "correct horse battery staple 27")
+
+    def test_creates_admin_only_when_none_exist(self):
+        with closing(sqlite3.connect(simulate.DB_PATH)) as connection, connection:
+            connection.execute("DELETE FROM users WHERE role='admin'")
+
+        username = update_admin_credentials(
+            "new_admin",
+            "another correct horse battery staple 27",
+        )
+
+        with closing(sqlite3.connect(simulate.DB_PATH)) as connection:
+            role = connection.execute(
+                "SELECT role FROM users WHERE username=?",
+                (username,),
+            ).fetchone()[0]
+        self.assertEqual(role, "admin")
+
+    def test_password_must_be_at_least_sixteen_characters(self):
+        with self.assertRaisesRegex(ValueError, "16 characters"):
+            update_admin_credentials("existing_admin", "short-password")
+
+    def test_backup_is_integrity_checked_and_contains_database_data(self):
+        backup_path = create_backup(simulate.DB_PATH)
+
+        with closing(sqlite3.connect(backup_path)) as connection:
+            integrity = connection.execute("PRAGMA integrity_check").fetchone()[0]
+            account_count = connection.execute(
+                "SELECT COUNT(*) FROM users"
+            ).fetchone()[0]
+        self.assertEqual(integrity, "ok")
+        self.assertEqual(account_count, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

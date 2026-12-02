@@ -459,8 +459,11 @@ The SQLite database is managed through `init_db()`. Major tables include:
 - `protocol_sittings`: protocol sitting status, answers and results.
 
 The application uses parameterized SQL for application queries. The default
-database location is `adcop.sqlite3` beside `simulate.py`, unless `ADCOP_DB`
-selects another path.
+database location is `%LOCALAPPDATA%\ADCOP\adcop.sqlite3` on Windows, unless
+`ADCOP_DB` selects another path. On other platforms, it defaults to
+`adcop.sqlite3` beside `simulate.py`. The live SQLite database should not be
+stored in a cloud-synchronized folder; use a stopped, verified backup for
+off-device copies.
 
 ## 14. API routes
 
@@ -480,6 +483,8 @@ The report endpoint requires learner authentication and current consent.
 The application supports environment settings including:
 
 - `ADCOP_DB`: SQLite database path.
+- `LOCALAPPDATA`: Windows per-user application data root used by the default
+  database location.
 - `ADCOP_SECRET`: persistent session-signing secret.
 - `ADCOP_HTTPS`: enables secure cookies.
 - `ADCOP_HOST`: host used by direct application startup.
@@ -490,6 +495,20 @@ The application supports environment settings including:
 
 Demo accounts are disabled by default. Demo passwords must not be hard-coded or
 committed to source control.
+
+Use `python reset_admin.py` from the application directory to set or reset
+administrator credentials. The tool lists administrator usernames locally,
+accepts either the listed number or username, allows the selected username to
+be changed, and reads and confirms the password through visible terminal
+prompts. The password must have at least 16 characters; keep the terminal
+private and clear its scrollback afterward. The utility writes an audit event.
+It does not expose a reset endpoint or use startup-time recovery credentials.
+If the app uses a custom `ADCOP_DB` path, set that same value in the terminal
+before running the utility.
+
+Run `python backup_db.py` to create a consistent SQLite backup and verify its
+integrity. Backups are stored under a local `backups` directory beside the
+database, outside the project repository when using the Windows default.
 
 ## 16. Running and deployment
 

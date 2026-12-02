@@ -37,7 +37,13 @@ from reportlab.platypus import KeepTogether, PageBreak, Paragraph, SimpleDocTemp
 
 APP_NAME = "ADCOP"
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-DB_PATH = os.environ.get("ADCOP_DB", os.path.join(BASE_DIR, "adcop.sqlite3"))
+LOCAL_DATA_DIR = os.environ.get("LOCALAPPDATA")
+DEFAULT_DB_PATH = (
+    os.path.join(LOCAL_DATA_DIR, "ADCOP", "adcop.sqlite3")
+    if LOCAL_DATA_DIR
+    else os.path.join(BASE_DIR, "adcop.sqlite3")
+)
+DB_PATH = os.environ.get("ADCOP_DB", DEFAULT_DB_PATH)
 _CONFIGURED_SECRET = os.environ.get("ADCOP_SECRET")
 SECRET_KEY = (
     secrets.token_urlsafe(48)
@@ -1260,6 +1266,7 @@ def protocol_assessment_items(grade: int, form_seed: int = 0) -> list[dict]:
 # -----------------------------------------------------------------------------
 @contextmanager
 def db():
+    os.makedirs(os.path.dirname(os.path.abspath(DB_PATH)), exist_ok=True)
     conn = sqlite3.connect(DB_PATH, timeout=5.0)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys=ON")
@@ -1384,57 +1391,6 @@ def init_db():
                     continue
                 c.execute("INSERT INTO users(username,display_name,password_hash,role,grade,created_at) VALUES(?,?,?,?,?,?)",(username,name,hash_password(password),role,grade,now()))
         
-        # Temporary administrator account recovery.
-        recovery_username = os.environ.get(
-            "ADCOP_ADMIN_RECOVERY_USERNAME", ""
-        ).strip().lower()
-        recovery_password = os.environ.get(
-            "ADCOP_ADMIN_RECOVERY_PASSWORD", ""
-        )
-
-        if recovery_username or recovery_password:
-            if not recovery_username or len(recovery_password) < 16:
-                raise RuntimeError(
-                    "Admin recovery requires a username and a password "
-                    "of at least 16 characters."
-                )
-
-            if not recovery_username.replace("_", "").isalnum():
-                raise RuntimeError("Invalid administrator username.")
-
-            existing = c.execute(
-                "SELECT id, role FROM users WHERE username=?",
-                (recovery_username,),
-            ).fetchone()
-
-            if existing and existing["role"] != "admin":
-                raise RuntimeError(
-                    "Recovery username already belongs to a non-admin account."
-                )
-
-            if existing:
-                c.execute(
-                    "UPDATE users SET password_hash=?, active=1 WHERE id=?",
-                    (hash_password(recovery_password), existing["id"]),
-                )
-                print("ADCOP administrator password successfully reset.")
-            else:
-                c.execute(
-                    """
-                    INSERT INTO users(
-                        username, display_name, password_hash,
-                        role, active, created_at
-                    ) VALUES (?, ?, ?, 'admin', 1, ?)
-                    """,
-                    (
-                        recovery_username,
-                        "ADCOP Administrator",
-                        hash_password(recovery_password),
-                        now(),
-                    ),
-                )
-                print("ADCOP administrator account successfully created.")
-
         current_concept_placeholders = ",".join("?" for _ in CURRENT_CONCEPT_IDS)
         c.execute(
             f"UPDATE questions SET active=0 WHERE concept_id NOT IN ({current_concept_placeholders})",

@@ -5,6 +5,24 @@
     python chat.py          # play a learner in the terminal
     uvicorn server:app      # webhook for a WhatsApp provider (adapt parse() in server.py)
 
+To reset administrator credentials, run `python reset_admin.py` from this
+directory. Enter the displayed account number or username, optionally change
+its username, then enter and confirm the new password in the terminal;
+passwords must be at least 16 characters. Password input is visible in the
+terminal, so keep the screen private and clear its scrollback afterward. The
+tool records the reset in the audit table. No default administrator
+credentials are provided.
+If the app uses a custom `ADCOP_DB` path, set the same value in the terminal
+before running the recovery tool.
+
+Run `python backup_db.py` to create a consistent, integrity-checked SQLite
+backup under the database's local `backups` directory.
+
+On Windows, the active SQLite database is stored in
+`%LOCALAPPDATA%\ADCOP\adcop.sqlite3`, outside the OneDrive-synced project
+folder. `ADCOP_DB` can override this location. Keep live databases out of cloud
+sync folders; use consistent, stopped backups instead.
+
 School accounts use the South African Department of Basic Education EMIS
 masterlist. `emis_schools.csv` is loaded into the `schools` table at startup,
 and users store a `school_id` so matching no longer depends on a typed school
