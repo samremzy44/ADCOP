@@ -8,10 +8,10 @@
 To reset administrator credentials, run `python reset_admin.py` from this
 directory. Enter the displayed account number or username, optionally change
 its username, then enter and confirm the new password in the terminal;
-passwords must be at least 16 characters. Password input is visible in the
-terminal, so keep the screen private and clear its scrollback afterward. The
-tool records the reset in the audit table. No default administrator
-credentials are provided.
+passwords must be at least 16 characters. Password input is visible by
+default; `python reset_admin.py --hidden` hides typing where supported. Keep
+the screen private and clear its scrollback afterward. The tool records the
+reset in the audit table. No default administrator credentials are provided.
 If the app uses a custom `ADCOP_DB` path, set the same value in the terminal
 before running the recovery tool.
 

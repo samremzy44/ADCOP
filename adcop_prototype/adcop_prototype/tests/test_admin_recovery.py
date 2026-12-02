@@ -100,9 +100,8 @@ class AdminRecoveryTests(unittest.TestCase):
         ), redirect_stdout(output):
             reset_admin.main()
 
-        self.assertIn("password input will be visible", output.getvalue())
-        self.assertIn("First entry received", output.getvalue())
-        self.assertIn("Confirmation received. Saving credentials", output.getvalue())
+        self.assertIn("Your typing will be visible", output.getvalue())
+        self.assertIn("Administrator credentials updated", output.getvalue())
         with closing(sqlite3.connect(simulate.DB_PATH)) as connection:
             stored_hash = connection.execute(
                 "SELECT password_hash FROM users WHERE username='existing_admin'"

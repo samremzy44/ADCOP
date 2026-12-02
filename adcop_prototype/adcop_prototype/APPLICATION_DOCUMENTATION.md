@@ -501,10 +501,11 @@ administrator credentials. The tool lists administrator usernames locally,
 accepts either the listed number or username, allows the selected username to
 be changed, and reads and confirms the password through visible terminal
 prompts. The password must have at least 16 characters; keep the terminal
-private and clear its scrollback afterward. The utility writes an audit event.
-It does not expose a reset endpoint or use startup-time recovery credentials.
-If the app uses a custom `ADCOP_DB` path, set that same value in the terminal
-before running the utility.
+private and clear its scrollback afterward. Add `--hidden` to the command to
+hide typing where supported. The utility writes an audit event. It does not
+expose a reset endpoint or use startup-time recovery credentials. If the app
+uses a custom `ADCOP_DB` path, set that same value in the terminal before
+running the utility.
 
 Run `python backup_db.py` to create a consistent SQLite backup and verify its
 integrity. Backups are stored under a local `backups` directory beside the
