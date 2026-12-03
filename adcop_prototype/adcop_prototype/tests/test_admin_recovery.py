@@ -207,6 +207,21 @@ class AdminRecoveryTests(unittest.TestCase):
         self.assertEqual(logo_response.headers["content-type"], "image/jpeg")
         self.assertTrue(logo_response.content)
 
+    def test_how_it_works_button_displays_teacher_flow_without_cautions(self):
+        client = TestClient(simulate.app)
+        home_response = client.get("/")
+        guide_response = client.get("/how-it-works")
+
+        self.assertIn('href="/how-it-works">How it works</a>', home_response.text)
+        self.assertEqual(guide_response.status_code, 200)
+        self.assertEqual(
+            guide_response.text.count('<article class="flow-step '),
+            len(simulate.TEACHER_FLOW_LEVELS),
+        )
+        for level in simulate.TEACHER_FLOW_LEVELS:
+            self.assertIn(level["title"], guide_response.text)
+        self.assertNotIn("Important cautions", guide_response.text)
+
 
 if __name__ == "__main__":
     unittest.main()

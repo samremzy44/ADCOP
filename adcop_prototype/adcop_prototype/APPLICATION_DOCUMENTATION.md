@@ -469,6 +469,7 @@ off-device copies.
 
 Key public or authenticated routes include:
 
+- `/how-it-works`: public six-step teacher and learner workflow guide.
 - `/contacts`: public contact page. Its form prepares a message in the visitor's
   default email app and does not submit form data to the application.
 - `/health`: application health status.
