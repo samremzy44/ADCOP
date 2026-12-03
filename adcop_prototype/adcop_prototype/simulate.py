@@ -1649,7 +1649,7 @@ def csrf_ok(request: Request, submitted: str) -> bool:
     return bool(cookie_token and submitted and hmac.compare_digest(cookie_token, submitted))
 
 def page(title: str, body: str, user: Optional[sqlite3.Row] = None, request: Optional[Request] = None) -> HTMLResponse:
-    nav = '<a href="/">Home</a><a href="/contacts">Contacts</a>'
+    nav = '<a href="/">Home</a><a href="/contacts">Contact us</a>'
     if user:
         nav += '<a href="/dashboard">Dashboard</a><a href="/logout">Log out</a>'
     else: nav += '<a href="/login">Log in</a><a href="/register">Register</a>'

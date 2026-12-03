@@ -170,7 +170,7 @@ class AdminRecoveryTests(unittest.TestCase):
         contact_response = client.get("/contacts")
 
         self.assertEqual(home_response.status_code, 200)
-        self.assertIn('href="/contacts">Contacts</a>', home_response.text)
+        self.assertIn('href="/contacts">Contact us</a>', home_response.text)
         self.assertEqual(contact_response.status_code, 200)
         self.assertIn("mailto:info@adcop.org", contact_response.text)
         self.assertIn(
