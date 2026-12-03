@@ -193,6 +193,20 @@ class AdminRecoveryTests(unittest.TestCase):
             home_response.headers["content-security-policy"],
         )
 
+    def test_header_uses_a_locally_served_logo_linked_to_home(self):
+        client = TestClient(simulate.app)
+        home_response = client.get("/")
+        logo_response = client.get("/assets/adcop-logo.jpg")
+
+        self.assertIn(
+            '<a class="brand" href="/" aria-label="ADCOP home"><img '
+            'src="/assets/adcop-logo.jpg" alt="ADCOP logo"></a>',
+            home_response.text,
+        )
+        self.assertEqual(logo_response.status_code, 200)
+        self.assertEqual(logo_response.headers["content-type"], "image/jpeg")
+        self.assertTrue(logo_response.content)
+
 
 if __name__ == "__main__":
     unittest.main()
