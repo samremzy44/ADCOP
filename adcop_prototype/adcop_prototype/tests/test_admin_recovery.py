@@ -5,7 +5,10 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+import re
 from unittest.mock import patch
+
+from fastapi.testclient import TestClient
 
 APP_DIR = Path(__file__).resolve().parents[1]
 if str(APP_DIR) not in sys.path:
@@ -160,6 +163,35 @@ class AdminRecoveryTests(unittest.TestCase):
             ).fetchone()[0]
         self.assertEqual(integrity, "ok")
         self.assertEqual(account_count, 1)
+
+    def test_contacts_tab_and_page_are_available_with_nonce_script_policy(self):
+        client = TestClient(simulate.app)
+        home_response = client.get("/")
+        contact_response = client.get("/contacts")
+
+        self.assertEqual(home_response.status_code, 200)
+        self.assertIn('href="/contacts">Contacts</a>', home_response.text)
+        self.assertEqual(contact_response.status_code, 200)
+        self.assertIn("mailto:info@adcop.org", contact_response.text)
+        self.assertIn('id="contactForm"', contact_response.text)
+        form_markup = re.search(
+            r'<form id="contactForm">(.*?)</form>',
+            contact_response.text,
+            re.DOTALL,
+        ).group(1)
+        self.assertNotRegex(
+            form_markup,
+            r'<(?:input|select|textarea)\b[^>]*\bname=',
+        )
+
+        nonce_match = re.search(r'<script nonce="([^"]+)"', contact_response.text)
+        self.assertIsNotNone(nonce_match)
+        contact_policy = contact_response.headers["content-security-policy"]
+        self.assertIn(f"script-src 'nonce-{nonce_match.group(1)}'", contact_policy)
+        self.assertIn(
+            "script-src 'none'",
+            home_response.headers["content-security-policy"],
+        )
 
 
 if __name__ == "__main__":

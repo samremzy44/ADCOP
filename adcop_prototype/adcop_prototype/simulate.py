@@ -83,11 +83,21 @@ app.add_middleware(GZipMiddleware, minimum_size=500)
 
 @app.middleware("http")
 async def security_headers(request: Request, call_next):
+    csp_nonce = secrets.token_urlsafe(18)
+    request.state.csp_nonce = csp_nonce
     response = await call_next(request)
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
-    response.headers["Content-Security-Policy"] = "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+    script_policy = (
+        f"script-src 'nonce-{csp_nonce}'"
+        if request.url.path == "/contacts"
+        else "script-src 'none'"
+    )
+    response.headers["Content-Security-Policy"] = (
+        f"default-src 'self'; style-src 'self' 'unsafe-inline'; {script_policy}; "
+        "frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+    )
     return response
 
 # -----------------------------------------------------------------------------
@@ -1587,6 +1597,8 @@ CSS = """
 :root{--ink:#172033;--muted:#667085;--line:#e5e9f0;--bg:#f4f6fa;--brand:#4f46e5;--good:#15803d;--warn:#b45309}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);font:15px/1.5 Inter,ui-sans-serif,system-ui,-apple-system,Segoe UI,sans-serif;color:var(--ink)}
 a{color:var(--brand);text-decoration:none}.top{background:#111827;color:white;padding:16px 5%;display:flex;justify-content:space-between;align-items:center}.brand{font-weight:800;letter-spacing:.08em}.top a{color:#e5e7eb;margin-left:16px}.wrap{max-width:1120px;margin:28px auto;padding:0 18px}.hero{background:linear-gradient(120deg,#202b49,#4f46e5);color:white;padding:28px;border-radius:18px;margin-bottom:20px}.hero h1{margin:0 0 6px;font-size:28px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:16px}.card{background:white;border:1px solid var(--line);border-radius:14px;padding:20px;box-shadow:0 3px 14px #10182808}.card h2,.card h3{margin-top:0}.muted{color:var(--muted)}.metric{font-size:30px;font-weight:800}.btn,button{display:inline-block;background:var(--brand);color:white;border:0;border-radius:9px;padding:10px 15px;font-weight:650;cursor:pointer}.btn.secondary{background:#eef2ff;color:#3730a3}.btn.danger{background:#b91c1c}input,select{width:100%;padding:11px;border:1px solid #cfd5df;border-radius:8px;margin:5px 0 13px;font:inherit}input:focus,select:focus,button:focus-visible,a:focus-visible{outline:3px solid #a5b4fc;outline-offset:2px}label{font-weight:650}fieldset.form-section{border:0;border-top:1px solid var(--line);padding:18px 0 0;margin:20px 0 0}fieldset.form-section legend{font-weight:750;padding-right:10px}.field-help{display:block;color:var(--muted);font-size:13px;margin:-8px 0 12px}.role-choice{height:100%;display:flex;flex-direction:column;align-items:flex-start;gap:12px}.role-choice .btn{margin-top:auto}.school-result{display:flex;justify-content:space-between;align-items:center;gap:16px;padding:14px 0;border-bottom:1px solid var(--line)}.school-result:last-child{border-bottom:0}table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:11px;border-bottom:1px solid var(--line)}th{color:var(--muted);font-size:12px;text-transform:uppercase}.bar{height:9px;background:#edf0f5;border-radius:20px;overflow:hidden}.bar span{display:block;height:100%;background:#4f46e5}.tag{font-size:12px;background:#eef2ff;color:#3730a3;padding:3px 8px;border-radius:20px}.notice{padding:12px;background:#fffbeb;border:1px solid #fcd34d;border-radius:9px;margin:12px 0}.success{padding:12px;background:#f0fdf4;border:1px solid #86efac;border-radius:9px;margin:12px 0}.question-option{display:block;padding:12px;border:1px solid var(--line);border-radius:9px;margin:9px 0;cursor:pointer}.question-option input{width:auto;margin:0 9px 0 0}.footer{text-align:center;color:var(--muted);padding:30px;font-size:12px}@media(max-width:600px){.top{padding:14px 18px}.wrap{margin:18px auto}.hero h1{font-size:23px}.school-result{align-items:flex-start;flex-direction:column}}
+.contact-container{max-width:760px;margin:35px auto;padding:30px;background:#fff;border-radius:12px;box-shadow:0 3px 15px #10182814}.contact-container h1{color:#17365d}.contact-container p{color:#555;line-height:1.6}.contact-container label{display:block;margin-top:16px;font-weight:600}.contact-container input,.contact-container select,.contact-container textarea{width:100%;padding:12px;margin-top:7px;border:1px solid #ccc;border-radius:6px;box-sizing:border-box;font:inherit}.contact-container textarea{min-height:150px;resize:vertical}.contact-container button{margin-top:22px;padding:13px 22px;background:#17365d;border-radius:6px;font-size:15px}.contact-container button:hover{background:#24558a}.contact-email{background:#f1f5f9;padding:16px;border-radius:8px;margin-bottom:25px}@media(max-width:600px){.contact-container{margin:18px auto;padding:20px}}
+@media(max-width:600px){.top{flex-wrap:wrap;gap:10px}.top nav{display:flex;width:100%;flex-wrap:wrap;gap:12px}.top a{margin-left:0}}
 .protocol-sheet{max-width:900px;margin:auto}.protocol-block{margin:18px 0;padding:20px;border:1px solid var(--line);background:#fff;border-radius:12px}.protocol-question{padding:16px 0;border-bottom:1px solid var(--line);break-inside:avoid}.protocol-question:last-child{border-bottom:0}.work-area{min-height:54px;width:100%;resize:vertical}.draft-label{display:inline-block;background:#fff7ed;color:#9a3412;border:1px solid #fdba74;border-radius:6px;padding:4px 8px;font-size:12px;font-weight:700}.error-code{max-width:360px}.status-secure{color:#166534}.status-partial{color:#92400e}.status-gap{color:#991b1b}
 .chart-card{margin-top:16px}.chart-scroll{overflow-x:auto}.chart-scroll svg{display:block;width:100%;min-width:520px;height:auto}.chart-label{fill:var(--ink);font-size:13px}.chart-value{fill:var(--muted);font-size:12px;font-weight:700}.chart-track{fill:#edf0f5}.chart-bar{fill:#4f46e5}.chart-empty{color:var(--muted);padding:16px 0}
 @media print{body{background:#fff;font-size:12pt}.top,.footer,.no-print,button,.btn{display:none!important}.wrap,.protocol-sheet{max-width:none;margin:0;padding:0}.hero,.card,.protocol-block{box-shadow:none;border:1px solid #999;background:#fff;color:#000;break-inside:avoid}.work-area{border:0;border-bottom:1px solid #555;min-height:60px}.protocol-question{break-inside:avoid}}
@@ -1640,7 +1652,7 @@ def csrf_ok(request: Request, submitted: str) -> bool:
     return bool(cookie_token and submitted and hmac.compare_digest(cookie_token, submitted))
 
 def page(title: str, body: str, user: Optional[sqlite3.Row] = None, request: Optional[Request] = None) -> HTMLResponse:
-    nav = '<a href="/">Home</a>'
+    nav = '<a href="/">Home</a><a href="/contacts">Contacts</a>'
     if user:
         nav += '<a href="/dashboard">Dashboard</a><a href="/logout">Log out</a>'
     else: nav += '<a href="/login">Log in</a><a href="/register">Register</a>'
@@ -2223,6 +2235,85 @@ def home(request: Request):
     user=current_user(request)
     body='''<section class="hero"><h1>Understand how learners understand mathematics.</h1><p>ADCOP uses a draft protocol diagnostic, exploratory Bayesian estimates and a prerequisite knowledge graph to support, not replace, teacher judgement.</p><a class="btn secondary" href="/dashboard">Open dashboard</a></section><div class="grid"><section class="card"><h3>Protocol diagnostic</h3><p class="muted">Grade-level ladders include a provisional stop-rule and optional method explanations.</p></section><section class="card"><h3>Knowledge graph</h3><p class="muted">Concept relationships remain a draft hypothesis until reviewed by curriculum specialists.</p></section><section class="card"><h3>Evidence and uncertainty</h3><p class="muted">Learners and educators see evidence counts and draft uncertainty bands, not calibrated grade scores.</p></section></div><div class="notice"><b>Research and pilot status:</b> ADCOP is a prototype. Its question bank, probability parameters and prerequisite graph require expert review and empirical validation before consequential use.</div>'''
     return page("Home",body,user)
+
+CONTACT_PAGE_BODY = '''<section class="contact-container">
+<h1>Contact ADCOP</h1>
+<p>We welcome your questions, feedback and enquiries. Contact our team for assistance with ADCOP.</p>
+<div class="contact-email"><strong>Email us directly</strong><p><a href="mailto:info@adcop.org">info@adcop.org</a></p></div>
+<h2>Send us a message</h2>
+<p class="muted">Submitting prepares a message in your default email app; review and send it there.</p>
+<form id="contactForm">
+  <label for="contact-name">Full name *</label>
+  <input id="contact-name" type="text" maxlength="100" autocomplete="name" required>
+  <label for="contact-email">Email address *</label>
+  <input id="contact-email" type="email" maxlength="254" autocomplete="email" required>
+  <label for="contact-phone">Contact number (optional)</label>
+  <input id="contact-phone" type="tel" maxlength="50" autocomplete="tel">
+  <label for="contact-organisation">School / Organisation (optional)</label>
+  <input id="contact-organisation" type="text" maxlength="160" autocomplete="organization">
+  <label for="contact-role">Your role (optional)</label>
+  <select id="contact-role">
+    <option value="">Select your role</option>
+    <option>Learner</option>
+    <option>Parent / Guardian</option>
+    <option>Educator / Teacher</option>
+    <option>School Administrator</option>
+    <option>Education Partner</option>
+    <option>Other</option>
+  </select>
+  <label for="contact-subject">Subject *</label>
+  <select id="contact-subject" required>
+    <option value="">Select a subject</option>
+    <option>General enquiry</option>
+    <option>Technical support</option>
+    <option>Learner registration</option>
+    <option>Assessment and reports</option>
+    <option>Educator and school support</option>
+    <option>Partnership opportunities</option>
+    <option>Feedback or suggestions</option>
+    <option>Other</option>
+  </select>
+  <label for="contact-message">Your message *</label>
+  <textarea id="contact-message" maxlength="5000" placeholder="Write your message here..." required></textarea>
+  <button type="submit">Prepare and send email</button>
+</form>
+<script nonce="__CSP_NONCE__">
+document.getElementById("contactForm").addEventListener("submit", function(event) {
+    event.preventDefault();
+    const value = id => document.getElementById(id).value.trim();
+    const name = value("contact-name");
+    const email = value("contact-email");
+    const phone = value("contact-phone");
+    const organisation = value("contact-organisation");
+    const role = value("contact-role");
+    const subject = value("contact-subject");
+    const message = value("contact-message");
+    const body = [
+        "ADCOP CONTACT ENQUIRY",
+        "",
+        `Name: ${name}`,
+        `Email: ${email}`,
+        `Phone: ${phone || "Not provided"}`,
+        `Organisation: ${organisation || "Not provided"}`,
+        `Role: ${role || "Not provided"}`,
+        "",
+        "Message:",
+        message
+    ].join("\\n");
+    const mailto = "mailto:info@adcop.org?subject="
+        + encodeURIComponent(subject)
+        + "&body=" + encodeURIComponent(body);
+    window.location.href = mailto;
+});
+</script>
+</section>'''
+
+@app.get("/contacts", response_class=HTMLResponse)
+def contacts(request: Request):
+    user = current_user(request)
+    nonce = esc(request.state.csp_nonce)
+    body = CONTACT_PAGE_BODY.replace("__CSP_NONCE__", nonce)
+    return page("Contacts", body, user)
 
 def registration_form_body(
     request: Request,
