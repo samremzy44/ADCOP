@@ -470,8 +470,8 @@ off-device copies.
 Key public or authenticated routes include:
 
 - `/how-it-works`: public six-step teacher and learner workflow guide.
-- `/contacts`: public contact page. Its form prepares a message in the visitor's
-  default email app and does not submit form data to the application.
+- `/contacts`: public contact page. Its form sends messages to `info@adcop.org`
+  through the configured SMTP server.
 - `/health`: application health status.
 - `/api/me`: currently authenticated user identity.
 - `/api/knowledge-graph`: draft concepts and prerequisite edges.
@@ -495,6 +495,13 @@ The application supports environment settings including:
 - `ADCOP_DEMO_ACCOUNTS`: opt-in demo-account creation.
 - `ADCOP_DEMO_<ROLE>_USERNAME`: demo account username.
 - `ADCOP_DEMO_<ROLE>_PASSWORD`: demo account password.
+- `ADCOP_SMTP_HOST`, `ADCOP_SMTP_PORT`, `ADCOP_SMTP_SECURITY`,
+  `ADCOP_SMTP_FROM`, `ADCOP_SMTP_USERNAME`, and `ADCOP_SMTP_PASSWORD`: optional
+  SMTP settings for the public Contacts form. The port defaults to `587` and
+  security defaults to `starttls`; use `ssl` for implicit TLS. Set the username
+  and password together when authentication is required. SMTP host and sender
+  address must be configured for form submissions to be delivered. Keep SMTP
+  credentials in the hosting environment, never in source control.
 
 Demo accounts are disabled by default. Demo passwords must not be hard-coded or
 committed to source control.

@@ -13,9 +13,11 @@ with separate username/password environment variables for each role.
 from __future__ import annotations
 
 import os, json, hmac, hashlib, secrets, sqlite3, math, time, csv, socket
+import logging, re, smtplib, ssl
 from contextlib import asynccontextmanager, contextmanager
 from functools import lru_cache
 from io import BytesIO
+from email.message import EmailMessage
 from html import escape as html_escape
 from datetime import datetime, timezone
 from typing import Optional, Any
@@ -84,19 +86,12 @@ app.add_middleware(GZipMiddleware, minimum_size=500)
 
 @app.middleware("http")
 async def security_headers(request: Request, call_next):
-    csp_nonce = secrets.token_urlsafe(18)
-    request.state.csp_nonce = csp_nonce
     response = await call_next(request)
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
-    script_policy = (
-        f"script-src 'nonce-{csp_nonce}'"
-        if request.url.path == "/contacts"
-        else "script-src 'none'"
-    )
     response.headers["Content-Security-Policy"] = (
-        f"default-src 'self'; style-src 'self' 'unsafe-inline'; {script_policy}; "
+        "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'none'; "
         "frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
     )
     return response
@@ -2350,18 +2345,22 @@ CONTACT_PAGE_BODY = '''<section class="contact-container">
 <p>We welcome your questions, feedback and enquiries. Contact our team for assistance with ADCOP.</p>
 <div class="contact-email"><strong>Email us directly</strong><p><a href="mailto:info@adcop.org">info@adcop.org</a></p></div>
 <h2>Send us a message</h2>
-<p class="muted">Submitting prepares a message in your default email app; review and send it there.</p>
-<form id="contactForm">
+<form id="contactForm" method="post" action="/contacts">
+  __CSRF_FIELD__
+  <div aria-hidden="true" style="position:absolute;left:-10000px">
+    <label for="contact-website">Leave this field empty</label>
+    <input id="contact-website" type="text" name="website" tabindex="-1" autocomplete="off">
+  </div>
   <label for="contact-name">Full name *</label>
-  <input id="contact-name" type="text" maxlength="100" autocomplete="name" required>
+  <input id="contact-name" name="name" type="text" maxlength="100" autocomplete="name" required>
   <label for="contact-email">Email address *</label>
-  <input id="contact-email" type="email" maxlength="254" autocomplete="email" required>
+  <input id="contact-email" name="email" type="email" maxlength="254" autocomplete="email" required>
   <label for="contact-phone">Contact number (optional)</label>
-  <input id="contact-phone" type="tel" maxlength="50" autocomplete="tel">
+  <input id="contact-phone" name="phone" type="tel" maxlength="50" autocomplete="tel">
   <label for="contact-organisation">School / Organisation (optional)</label>
-  <input id="contact-organisation" type="text" maxlength="160" autocomplete="organization">
+  <input id="contact-organisation" name="organisation" type="text" maxlength="160" autocomplete="organization">
   <label for="contact-role">Your role (optional)</label>
-  <select id="contact-role">
+  <select id="contact-role" name="role">
     <option value="">Select your role</option>
     <option>Learner</option>
     <option>Parent / Guardian</option>
@@ -2371,7 +2370,7 @@ CONTACT_PAGE_BODY = '''<section class="contact-container">
     <option>Other</option>
   </select>
   <label for="contact-subject">Subject *</label>
-  <select id="contact-subject" required>
+  <select id="contact-subject" name="subject" required>
     <option value="">Select a subject</option>
     <option>General enquiry</option>
     <option>Technical support</option>
@@ -2383,46 +2382,165 @@ CONTACT_PAGE_BODY = '''<section class="contact-container">
     <option>Other</option>
   </select>
   <label for="contact-message">Your message *</label>
-  <textarea id="contact-message" maxlength="5000" placeholder="Write your message here..." required></textarea>
-  <button type="submit">Prepare and send email</button>
+  <textarea id="contact-message" name="message" maxlength="5000" placeholder="Write your message here..." required></textarea>
+  <button type="submit">Send message</button>
 </form>
-<script nonce="__CSP_NONCE__">
-document.getElementById("contactForm").addEventListener("submit", function(event) {
-    event.preventDefault();
-    const value = id => document.getElementById(id).value.trim();
-    const name = value("contact-name");
-    const email = value("contact-email");
-    const phone = value("contact-phone");
-    const organisation = value("contact-organisation");
-    const role = value("contact-role");
-    const subject = value("contact-subject");
-    const message = value("contact-message");
-    const body = [
-        "ADCOP CONTACT ENQUIRY",
-        "",
-        `Name: ${name}`,
-        `Email: ${email}`,
-        `Phone: ${phone || "Not provided"}`,
-        `Organisation: ${organisation || "Not provided"}`,
-        `Role: ${role || "Not provided"}`,
-        "",
-        "Message:",
-        message
-    ].join("\\n");
-    const mailto = "mailto:info@adcop.org?subject="
-        + encodeURIComponent(subject)
-        + "&body=" + encodeURIComponent(body);
-    window.location.href = mailto;
-});
-</script>
 </section>'''
 
 @app.get("/contacts", response_class=HTMLResponse)
 def contacts(request: Request):
     user = current_user(request)
-    nonce = esc(request.state.csp_nonce)
-    body = CONTACT_PAGE_BODY.replace("__CSP_NONCE__", nonce)
-    return page("Contacts", body, user)
+    body = CONTACT_PAGE_BODY.replace("__CSRF_FIELD__", csrf_field(request))
+    return page("Contacts", body, user, request)
+
+CONTACT_SUBJECTS = {
+    "General enquiry",
+    "Technical support",
+    "Learner registration",
+    "Assessment and reports",
+    "Educator and school support",
+    "Partnership opportunities",
+    "Feedback or suggestions",
+    "Other",
+}
+
+class ContactEmailConfigurationError(RuntimeError):
+    pass
+
+def send_contact_email(
+    name: str,
+    email: str,
+    phone: str,
+    organisation: str,
+    role: str,
+    subject: str,
+    message_body: str,
+) -> None:
+    host = os.environ.get("ADCOP_SMTP_HOST", "").strip()
+    sender = os.environ.get("ADCOP_SMTP_FROM", "").strip()
+    if not host or not sender:
+        raise ContactEmailConfigurationError("SMTP host and sender are required")
+
+    try:
+        port = int(os.environ.get("ADCOP_SMTP_PORT", "587"))
+    except ValueError as exc:
+        raise ContactEmailConfigurationError("SMTP port must be a number") from exc
+    if not 1 <= port <= 65535:
+        raise ContactEmailConfigurationError("SMTP port is out of range")
+    security = os.environ.get("ADCOP_SMTP_SECURITY", "starttls").strip().lower()
+    if security not in {"starttls", "ssl"}:
+        raise ContactEmailConfigurationError(
+            "SMTP security must be 'starttls' or 'ssl'"
+        )
+
+    username = os.environ.get("ADCOP_SMTP_USERNAME", "")
+    password = os.environ.get("ADCOP_SMTP_PASSWORD", "")
+    if bool(username) != bool(password):
+        raise ContactEmailConfigurationError(
+            "Both SMTP username and password must be configured together"
+        )
+    if any(character in sender for character in "\r\n"):
+        raise ContactEmailConfigurationError("SMTP sender address is invalid")
+
+    email_message = EmailMessage()
+    email_message["From"] = sender
+    email_message["To"] = "info@adcop.org"
+    email_message["Reply-To"] = email
+    email_message["Subject"] = f"ADCOP contact: {subject}"
+    email_message.set_content(
+        "\n".join(
+            (
+                "ADCOP contact enquiry",
+                "",
+                f"Name: {name}",
+                f"Email: {email}",
+                f"Phone: {phone or 'Not provided'}",
+                f"Organisation: {organisation or 'Not provided'}",
+                f"Role: {role or 'Not provided'}",
+                "",
+                "Message:",
+                message_body,
+            )
+        )
+    )
+
+    context = ssl.create_default_context()
+    if security == "ssl":
+        smtp = smtplib.SMTP_SSL(host, port, timeout=10, context=context)
+    else:
+        smtp = smtplib.SMTP(host, port, timeout=10)
+    with smtp:
+        if security == "starttls":
+            smtp.starttls(context=context)
+        if username:
+            smtp.login(username, password)
+        smtp.send_message(email_message)
+
+@app.post("/contacts", response_class=HTMLResponse)
+def send_contact_message(
+    request: Request,
+    name: str = Form(...),
+    email: str = Form(...),
+    subject: str = Form(...),
+    message: str = Form(...),
+    phone: str = Form(""),
+    organisation: str = Form(""),
+    role: str = Form(""),
+    website: str = Form(""),
+    csrf_token: str = Form(""),
+):
+    if not csrf_ok(request, csrf_token):
+        raise HTTPException(403, "Invalid or expired form token")
+    if website.strip():
+        raise HTTPException(400, "Invalid contact form submission")
+
+    name = name.strip()
+    email = email.strip()
+    phone = phone.strip()
+    organisation = organisation.strip()
+    role = role.strip()
+    subject = subject.strip()
+    message = message.strip()
+    if (
+        not name
+        or len(name) > 100
+        or len(email) > 254
+        or not re.fullmatch(r"[^@\s<>]+@[^@\s<>]+\.[^@\s<>]+", email)
+        or len(phone) > 50
+        or len(organisation) > 160
+        or len(role) > 80
+        or subject not in CONTACT_SUBJECTS
+        or not message
+        or len(message) > 5000
+    ):
+        raise HTTPException(422, "Please check the contact form fields and try again")
+
+    try:
+        send_contact_email(
+            name, email, phone, organisation, role, subject, message
+        )
+    except (ContactEmailConfigurationError, OSError, smtplib.SMTPException, ValueError):
+        logging.getLogger(__name__).exception("Contact email delivery failed")
+        failure = page(
+            "Message not sent",
+            '<section class="contact-container"><h1>Message not sent</h1>'
+            '<p>We could not deliver your message. Please try again later or '
+            '<a href="mailto:info@adcop.org">email info@adcop.org directly</a>.</p>'
+            '<p><a href="/contacts">Return to the contact form</a></p></section>',
+            current_user(request),
+            request,
+        )
+        failure.status_code = 503
+        return failure
+
+    return page(
+        "Message sent",
+        '<section class="contact-container"><h1>Message sent</h1>'
+        '<p>Your message has been sent to info@adcop.org. Thank you for contacting ADCOP.</p>'
+        '<p><a href="/">Return to home</a></p></section>',
+        current_user(request),
+        request,
+    )
 
 def registration_form_body(
     request: Request,

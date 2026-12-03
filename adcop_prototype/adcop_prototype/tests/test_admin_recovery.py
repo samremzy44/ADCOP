@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 import re
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from fastapi.testclient import TestClient
 
@@ -164,7 +164,7 @@ class AdminRecoveryTests(unittest.TestCase):
         self.assertEqual(integrity, "ok")
         self.assertEqual(account_count, 1)
 
-    def test_contacts_tab_and_page_are_available_with_nonce_script_policy(self):
+    def test_contacts_page_sends_messages_to_the_backend(self):
         client = TestClient(simulate.app)
         home_response = client.get("/")
         contact_response = client.get("/contacts")
@@ -173,25 +173,94 @@ class AdminRecoveryTests(unittest.TestCase):
         self.assertIn('href="/contacts">Contacts</a>', home_response.text)
         self.assertEqual(contact_response.status_code, 200)
         self.assertIn("mailto:info@adcop.org", contact_response.text)
-        self.assertIn('id="contactForm"', contact_response.text)
+        self.assertIn(
+            '<form id="contactForm" method="post" action="/contacts">',
+            contact_response.text,
+        )
+        self.assertNotIn(
+            "Submitting prepares a message in your default email app",
+            contact_response.text,
+        )
         form_markup = re.search(
-            r'<form id="contactForm">(.*?)</form>',
+            r'<form id="contactForm"[^>]*>(.*?)</form>',
             contact_response.text,
             re.DOTALL,
         ).group(1)
-        self.assertNotRegex(
-            form_markup,
-            r'<(?:input|select|textarea)\b[^>]*\bname=',
+        self.assertIn('name="name"', form_markup)
+        self.assertIn('name="email"', form_markup)
+        self.assertIn('name="subject"', form_markup)
+        self.assertIn('name="message"', form_markup)
+        csrf_match = re.search(
+            r'name="csrf_token" value="([^"]+)"',
+            contact_response.text,
         )
-
-        nonce_match = re.search(r'<script nonce="([^"]+)"', contact_response.text)
-        self.assertIsNotNone(nonce_match)
+        self.assertIsNotNone(csrf_match)
         contact_policy = contact_response.headers["content-security-policy"]
-        self.assertIn(f"script-src 'nonce-{nonce_match.group(1)}'", contact_policy)
+        self.assertIn("script-src 'none'", contact_policy)
         self.assertIn(
             "script-src 'none'",
             home_response.headers["content-security-policy"],
         )
+
+        with patch("simulate.send_contact_email") as send_email:
+            response = client.post(
+                "/contacts",
+                data={
+                    "csrf_token": csrf_match.group(1),
+                    "name": "Alex Example",
+                    "email": "alex@example.org",
+                    "subject": "General enquiry",
+                    "message": "Please contact me.",
+                },
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("Your message has been sent to info@adcop.org", response.text)
+        send_email.assert_called_once_with(
+            "Alex Example",
+            "alex@example.org",
+            "",
+            "",
+            "",
+            "General enquiry",
+            "Please contact me.",
+        )
+
+    def test_contact_email_uses_configured_smtp_and_fixed_recipient(self):
+        smtp = Mock()
+        smtp.__enter__ = Mock(return_value=smtp)
+        smtp.__exit__ = Mock(return_value=False)
+        with (
+            patch.dict(
+                "os.environ",
+                {
+                    "ADCOP_SMTP_HOST": "smtp.example.org",
+                    "ADCOP_SMTP_PORT": "587",
+                    "ADCOP_SMTP_SECURITY": "starttls",
+                    "ADCOP_SMTP_FROM": "website@example.org",
+                    "ADCOP_SMTP_USERNAME": "adc op",
+                    "ADCOP_SMTP_PASSWORD": "smtp-secret",
+                },
+            ),
+            patch("simulate.smtplib.SMTP", return_value=smtp),
+        ):
+            simulate.send_contact_email(
+                "Alex Example",
+                "alex@example.org",
+                "",
+                "",
+                "",
+                "General enquiry",
+                "Please contact me.",
+            )
+
+        smtp.starttls.assert_called_once()
+        smtp.login.assert_called_once_with("adc op", "smtp-secret")
+        smtp.send_message.assert_called_once()
+        sent_message = smtp.send_message.call_args.args[0]
+        self.assertEqual(sent_message["To"], "info@adcop.org")
+        self.assertEqual(sent_message["Reply-To"], "alex@example.org")
+        self.assertEqual(sent_message["Subject"], "ADCOP contact: General enquiry")
 
     def test_header_uses_a_locally_served_logo_linked_to_home(self):
         client = TestClient(simulate.app)
