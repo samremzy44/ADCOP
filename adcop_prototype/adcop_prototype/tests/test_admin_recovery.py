@@ -259,6 +259,32 @@ class AdminRecoveryTests(unittest.TestCase):
             ).fetchone()[0]
         self.assertEqual(role, "admin")
 
+    def test_login_accepts_original_case_after_admin_password_reset(self):
+        password = "correct horse battery staple 27"
+        update_admin_credentials(
+            "existing_admin",
+            password,
+            "Adcop_Admin",
+        )
+        client = TestClient(simulate.app, follow_redirects=False)
+        login_page = client.get("/login")
+        csrf_token = re.search(
+            r'name="csrf_token" value="([^"]+)"',
+            login_page.text,
+        ).group(1)
+
+        response = client.post(
+            "/login",
+            data={
+                "username": "Adcop_Admin",
+                "password": password,
+                "csrf_token": csrf_token,
+            },
+        )
+
+        self.assertEqual(response.status_code, 303)
+        self.assertEqual(response.headers["location"], "/dashboard")
+
     def test_reset_cli_accepts_username_instead_of_number(self):
         password = "correct horse battery staple 27"
         output = StringIO()

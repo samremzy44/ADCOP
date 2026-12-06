@@ -3023,7 +3023,7 @@ def login_page(request: Request):
 def login(request:Request,username:str=Form(...),password:str=Form(...),csrf_token:str=Form("")):
     if not csrf_ok(request,csrf_token):
         raise HTTPException(403,"Invalid or expired form token")
-    with db() as c: user=c.execute("SELECT * FROM users WHERE username=?",(username.strip().lower(),)).fetchone()
+    with db() as c: user=c.execute("SELECT * FROM users WHERE lower(username)=lower(?)",(username.strip(),)).fetchone()
     if not user or not verify_password(password,user["password_hash"]): return page("Log in",'<div class="notice">Invalid username or password.</div><a href="/login">Try again</a>')
     if not user["active"]:
         if user["role"]=="educator":
