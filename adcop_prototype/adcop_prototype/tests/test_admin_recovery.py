@@ -454,6 +454,10 @@ class AdminRecoveryTests(unittest.TestCase):
         )
         for level in simulate.TEACHER_FLOW_LEVELS:
             self.assertIn(level["title"], guide_response.text)
+        self.assertIn("download your own PDF worksheet", guide_response.text)
+        self.assertIn("strategies matched to the missed question", guide_response.text)
+        self.assertIn("learners cannot access the answer key", guide_response.text)
+        self.assertIn("how each mathematics strand felt: easy, okay or hard", guide_response.text)
         self.assertNotIn("Important cautions", guide_response.text)
 
 
