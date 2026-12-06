@@ -28,6 +28,7 @@ Learners can:
 - Complete a Grade 4 to 9 mathematics diagnostic.
 - Resume an unfinished diagnostic sitting.
 - View dated completed reports.
+- Download personalized practice worksheets for diagnostic topics needing review.
 - View draft concept estimates from the adaptive question-bank pathway.
 - Complete and record remedial exercises.
 - Withdraw consent and request deletion of their learner account and associated records.
@@ -287,6 +288,15 @@ The report includes:
 - Learner strand reflections.
 - A provisional follow-up action.
 - Optional teacher error codes.
+- A focused PDF worksheet for learners, with strategies based on their priority
+  topic and available learner reflections or teacher feedback.
+
+Learners can download a worksheet from their own completed protocol report.
+Worksheets contain up to three priority topics and five fresh questions per
+topic. Educators and administrators can also download worksheets and separate
+answer keys; learners cannot access answer keys or another learner's worksheet.
+The worksheet strategies are practice suggestions, not diagnoses, and should
+be reviewed alongside classroom evidence.
 
 ## 8. Sub-skill result categories
 

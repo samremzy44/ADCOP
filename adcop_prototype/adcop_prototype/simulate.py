@@ -2012,10 +2012,128 @@ def score_protocol_sitting(items: list[dict], form: Any, grade: int) -> tuple[di
     }
     return responses,result,reflection
 
+PROTOCOL_MATH_STRATEGIES = {
+    "place_value": (
+        "Use a place-value chart. Point to the digit, name its column, then multiply it by that column's value.",
+        "Read the number aloud in groups and check that zeros hold empty places.",
+    ),
+    "add_subtract": (
+        "Line up digits by place value and write one regrouping step at a time.",
+        "Estimate first, then check subtraction with addition or addition by subtracting.",
+    ),
+    "integers": (
+        "Draw a number line: start at the first number and move right for positive changes or left for negative changes.",
+        "Check the direction of your movement before deciding whether the answer should be positive or negative.",
+    ),
+    "multiply_divide": (
+        "Use an array, groups or a related multiplication fact to connect multiplication and division.",
+        "Estimate the size of the answer and check division by multiplying the quotient by the divisor.",
+    ),
+    "multiplication": (
+        "Break a factor into easier parts, multiply each part, then add the partial products.",
+        "Use an array or equal groups to explain why the multiplication fact works.",
+    ),
+    "basic_fractions": (
+        "Draw equal-sized parts before adding fractions; the denominator names the size of each part.",
+        "When denominators match, add the numerators and simplify only at the end.",
+    ),
+    "fractions": (
+        "Use equivalent fractions or a fraction strip to compare and operate with equal-sized parts.",
+        "For equivalent fractions, multiply or divide the numerator and denominator by the same non-zero number.",
+    ),
+    "decimals": (
+        "Write decimal points underneath each other so tenths, hundredths and other place values line up.",
+        "Estimate the result first and check that the decimal point is in a sensible place.",
+    ),
+    "ratio": (
+        "Set up an equivalent-ratio table and multiply or divide both parts by the same scale factor.",
+        "Label what each number represents and check that the relationship stays constant.",
+    ),
+    "ratio_percent": (
+        "Find 10% by dividing by 10, or 1% by dividing by 100, then build the requested percentage.",
+        "Write the percentage as a fraction out of 100 and check whether the result is a sensible part of the whole.",
+    ),
+    "percentage": (
+        "Find 10% or 1% first, then combine those parts to make the required percentage.",
+        "Identify the whole amount before calculating and check that the percentage answer is reasonable.",
+    ),
+    "patterns": (
+        "Compare consecutive terms, record the change, and test that rule on more than one pair.",
+        "Describe the rule in words before using it to find the next term.",
+    ),
+    "measurement": (
+        "Sketch and label the shape, then choose the correct method: area covers a surface; perimeter goes around it.",
+        "Write the unit with every measurement and check whether the final unit should be squared.",
+    ),
+    "algebra": (
+        "Undo operations in reverse order, keeping both sides of the equation balanced.",
+        "Substitute your answer back into the original equation to check it.",
+    ),
+    "algebra_expression": (
+        "Circle like terms and combine only terms with the same variable part.",
+        "Keep the variable attached to its coefficient and check by substituting a small value.",
+    ),
+    "exponents": (
+        "Expand a small power as repeated multiplication before calculating it.",
+        "Keep the base and exponent distinct: an exponent tells how many equal factors to multiply.",
+    ),
+    "order_ops": (
+        "Write the order of operations above the expression and complete one operation at a time.",
+        "Show brackets or intermediate results so you can check which operation comes next.",
+    ),
+    "geometry": (
+        "Draw and label the angles, then use the fact that the angles in a triangle total 180°.",
+        "Subtract known angles one at a time and check that all three add to 180°.",
+    ),
+    "pythagoras": (
+        "For these prerequisite calculations, square each number separately before adding the squares.",
+        "Keep the squared terms visible and check each multiplication before combining them.",
+    ),
+    "data": (
+        "For a median, put the values in order first; for a mean, add all values and divide by their count.",
+        "Label your steps and check that you have used every value exactly once.",
+    ),
+}
+
+def protocol_worksheet_strategies(
+    kind: str,
+    error_code: Optional[str],
+    reflection: str,
+) -> list[str]:
+    strategies = []
+    if reflection == "hard":
+        strategies.append(
+            "You marked this strand as hard: practise in a short session, pause after each worked example, "
+            "and explain one step before moving on."
+        )
+    strategy_by_error = {
+        "C": "Build the meaning first: draw a model or use objects, explain what each number represents, then calculate.",
+        "P": "Use a repeatable routine: write one step per line and check the result with an estimate or inverse operation.",
+        "F": "Practise recall in short, spaced sessions; say the fact or rule, verify it, then use it in a new example.",
+        "R": "Underline what is known and what is asked, restate the task in your own words, then choose a method.",
+        "N": "Start with a familiar example, show each step, and move to the next rung only when the method is clear.",
+    }
+    if error_code in strategy_by_error:
+        strategies.append(strategy_by_error[error_code])
+    strategies.extend(PROTOCOL_MATH_STRATEGIES.get(
+        kind,
+        ("Show each step, explain why the method works, and check the result using a different representation.",),
+    ))
+    return strategies
+
+def protocol_worksheet_item_kind(item: dict[str, Any]) -> str:
+    kind = str(item.get("kind") or "")
+    if kind == "ratio_percent" and str(item.get("prompt", "")).startswith(
+        "Complete the equivalent ratio:"
+    ):
+        return "ratio"
+    return kind
+
 def protocol_worksheet_sections(sitting: sqlite3.Row) -> tuple[list[dict[str, Any]], bool]:
     """Create five fresh practice items for up to three priority sub-skills."""
     items = json.loads(sitting["items_json"])
     results = json.loads(sitting["results_json"] or "{}")
+    reflections = json.loads(sitting["reflection_json"] or "{}")
     items_by_id = {item["id"]: item for item in items}
     blocks = results.get("blocks", [])
     priorities = [
@@ -2053,9 +2171,34 @@ def protocol_worksheet_sections(sitting: sqlite3.Row) -> tuple[list[dict[str, An
             ),
             ladder[-1],
         )
-        kind = anchor.get("kind")
+        kind = protocol_worksheet_item_kind(anchor)
         if not kind:
             continue
+        outcome = outcome_by_id.get(anchor["id"], {})
+        strand = block.get("strand", "")
+        reflection_key = strand if strand in reflections else {
+            "place_value": "Numbers, Operations and Relationships",
+            "add_subtract": "Numbers, Operations and Relationships",
+            "integers": "Numbers, Operations and Relationships",
+            "multiply_divide": "Numbers, Operations and Relationships",
+            "multiplication": "Numbers, Operations and Relationships",
+            "basic_fractions": "Numbers, Operations and Relationships",
+            "fractions": "Numbers, Operations and Relationships",
+            "decimals": "Numbers, Operations and Relationships",
+            "ratio": "Numbers, Operations and Relationships",
+            "ratio_percent": "Numbers, Operations and Relationships",
+            "percentage": "Numbers, Operations and Relationships",
+            "patterns": "Patterns, Functions and Algebra",
+            "measurement": "Measurement",
+            "algebra": "Patterns, Functions and Algebra",
+            "algebra_expression": "Patterns, Functions and Algebra",
+            "exponents": "Numbers, Operations and Relationships",
+            "order_ops": "Numbers, Operations and Relationships",
+            "geometry": "Space and Shape",
+            "pythagoras": "Space and Shape",
+            "data": "Data Handling",
+        }.get(kind, "")
+        reflection = reflections.get(reflection_key, "")
         start_rung = int(anchor.get("rung") or 1)
         questions = []
         for index in range(5):
@@ -2074,6 +2217,11 @@ def protocol_worksheet_sections(sitting: sqlite3.Row) -> tuple[list[dict[str, An
         sections.append({
             "title": block.get("title", "Mathematics practice"),
             "correct": int(block.get("correct", 0)),
+            "strategies": protocol_worksheet_strategies(
+                kind,
+                outcome.get("error_code"),
+                reflection,
+            ),
             "questions": questions,
         })
     return sections, general_review
@@ -2179,6 +2327,11 @@ def build_protocol_worksheet_pdf(sitting: sqlite3.Row, include_answer_key: bool)
         story.append(Paragraph(
             f"{section_number}. {esc(section['title'])}",
             styles["WorksheetHeading"],
+        ))
+        story.append(Paragraph(
+            "<b>Strategies for you:</b><br/>"
+            + "<br/>".join(f"- {esc(strategy)}" for strategy in section["strategies"]),
+            styles["WorksheetNotice"],
         ))
         if not general_review:
             story.append(Paragraph(
@@ -3241,13 +3394,17 @@ def protocol_report(sitting_id:int,request:Request):
         'and re-check priority gaps with an 8 to 10 item quiz after 2 to 3 weeks or early next term.</p></div>'
     )
     worksheet_links=""
-    if user["role"] in {"educator","admin"}:
+    if user["role"] in {"learner","educator","admin"}:
         worksheet_links=(
             f'<p class="no-print"><a class="btn" href="/protocol-report/{sitting_id}/worksheet.pdf">'
             'Download practice worksheet (PDF)</a>'
-            f' <a class="btn secondary" href="/protocol-report/{sitting_id}/worksheet.pdf?answer_key=true">'
-            'Download worksheet with answer key (PDF)</a></p>'
         )
+        if user["role"] in {"educator","admin"}:
+            worksheet_links+=(
+                f' <a class="btn secondary" href="/protocol-report/{sitting_id}/worksheet.pdf?answer_key=true">'
+                'Download worksheet with answer key (PDF)</a>'
+            )
+        worksheet_links+="</p>"
     body+=worksheet_links
     if user["role"]=="learner":
         body+='<p><a class="btn" href="/protocol-assessment">Start another protocol sitting</a> <a class="btn secondary" href="/dashboard">Back to dashboard</a></p>'
@@ -3261,7 +3418,7 @@ def protocol_worksheet(
     request:Request,
     answer_key:bool=False,
 ):
-    user=require_user(request,["educator","admin"])
+    user=require_user(request,["learner","educator","admin"])
     with db() as c:
         sitting=c.execute(
             "SELECT s.*,u.display_name,u.school_key,u.province,u.school_id FROM protocol_sittings s "
@@ -3270,11 +3427,15 @@ def protocol_worksheet(
         ).fetchone()
     if not sitting:
         raise HTTPException(404,"Protocol report not found")
+    if user["role"]=="learner" and user["id"]!=sitting["user_id"]:
+        raise HTTPException(403,"You can only generate your own worksheet")
     if user["role"]=="educator":
         if not same_school(user,sitting):
             raise HTTPException(403,"You can only generate worksheets for learners at your school")
         if not consent_ok(sitting["user_id"]):
             raise HTTPException(404,"Learner report not found")
+    if answer_key and user["role"]=="learner":
+        raise HTTPException(403,"Answer keys are available only to educators and administrators")
     if sitting["status"]!="completed":
         raise HTTPException(409,"This assessment has not been submitted")
     pdf=build_protocol_worksheet_pdf(sitting,answer_key)

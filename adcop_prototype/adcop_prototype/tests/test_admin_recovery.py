@@ -1,5 +1,6 @@
 from contextlib import closing, redirect_stdout
 from io import StringIO
+import json
 import sqlite3
 import sys
 import tempfile
@@ -59,6 +60,170 @@ class AdminRecoveryTests(unittest.TestCase):
         simulate.DB_PATH = self.original_db_path
         reset_admin.DB_PATH = self.original_recovery_db_path
         self.temp_dir.cleanup()
+
+    @staticmethod
+    def worksheet_data():
+        items = [{
+            "id": "fraction_rung_2",
+            "block_id": "fractions",
+            "kind": "fractions",
+            "rung": 2,
+            "rung_grade": 5,
+            "prompt": "Calculate 1/3 + 1/3.",
+        }]
+        results = {
+            "blocks": [{
+                "block_id": "fractions",
+                "title": "Common fractions",
+                "strand": "Numbers, Operations and Relationships",
+                "correct": 1,
+                "status": "Needs investigation",
+                "lowest_broken_rung": 5,
+                "items": ["fraction_rung_2"],
+            }],
+            "total_correct": 1,
+            "total_core": 4,
+            "supplementary_items": [],
+            "items": {
+                "fraction_rung_2": {
+                    "status": "incorrect",
+                    "error_code": "P",
+                    "answer": "2/3",
+                    "method": "",
+                },
+            },
+        }
+        reflections = {"Numbers, Operations and Relationships": "hard"}
+        return items, results, reflections
+
+    def create_worksheet_sitting(self):
+        items, results, reflections = self.worksheet_data()
+        with closing(sqlite3.connect(simulate.DB_PATH)) as connection, connection:
+            connection.execute(
+                "ALTER TABLE users ADD COLUMN school_key TEXT NOT NULL DEFAULT ''"
+            )
+            connection.execute(
+                "ALTER TABLE users ADD COLUMN province TEXT NOT NULL DEFAULT ''"
+            )
+            connection.execute(
+                "ALTER TABLE users ADD COLUMN school_id INTEGER"
+            )
+            connection.execute(
+                "INSERT INTO users(id,username,display_name,password_hash,role,created_at) "
+                "VALUES(2,'worksheet_learner','Worksheet Learner','hash','learner','now')"
+            )
+            connection.execute(
+                """
+                CREATE TABLE protocol_sittings(
+                    id INTEGER PRIMARY KEY,
+                    user_id INTEGER NOT NULL,
+                    grade INTEGER NOT NULL,
+                    target_minutes INTEGER NOT NULL,
+                    status TEXT NOT NULL,
+                    started_at TEXT NOT NULL,
+                    completed_at TEXT,
+                    items_json TEXT NOT NULL,
+                    answers_json TEXT,
+                    results_json TEXT,
+                    reflection_json TEXT
+                )
+                """
+            )
+            connection.execute(
+                "INSERT INTO protocol_sittings VALUES(44,2,5,30,'completed','2026-12-06T08:00:00+00:00',"
+                "'2026-12-06T08:20:00+00:00',?,?,?,?)",
+                (
+                    json.dumps(items),
+                    "{}",
+                    json.dumps(results),
+                    json.dumps(reflections),
+                ),
+            )
+
+    def test_protocol_worksheet_prioritizes_weak_topics_and_personalizes_strategies(self):
+        items, results, reflections = self.worksheet_data()
+        connection = sqlite3.connect(":memory:")
+        connection.row_factory = sqlite3.Row
+        connection.execute(
+            "CREATE TABLE sitting(grade INTEGER,items_json TEXT,results_json TEXT,reflection_json TEXT)"
+        )
+        connection.execute(
+            "INSERT INTO sitting VALUES(5,?,?,?)",
+            (
+                json.dumps(items),
+                json.dumps(results),
+                json.dumps(reflections),
+            ),
+        )
+        sitting = connection.execute("SELECT * FROM sitting").fetchone()
+        sections, general_review = simulate.protocol_worksheet_sections(sitting)
+        connection.close()
+
+        self.assertFalse(general_review)
+        self.assertEqual([section["title"] for section in sections], ["Common fractions"])
+        self.assertEqual(len(sections[0]["questions"]), 5)
+        strategies = " ".join(sections[0]["strategies"])
+        self.assertIn("marked this strand as hard", strategies)
+        self.assertIn("repeatable routine", strategies)
+        self.assertIn("equivalent fractions", strategies)
+
+    def test_mixed_ratio_percentage_worksheet_follows_the_missed_item(self):
+        items, results, reflections = self.worksheet_data()
+        items[0]["kind"] = "ratio_percent"
+        items[0]["prompt"] = "Complete the equivalent ratio: 2:3 = 4:__."
+        results["blocks"][0]["title"] = "Early ratio and percentage"
+        connection = sqlite3.connect(":memory:")
+        connection.row_factory = sqlite3.Row
+        connection.execute(
+            "CREATE TABLE sitting(grade INTEGER,items_json TEXT,results_json TEXT,reflection_json TEXT)"
+        )
+        connection.execute(
+            "INSERT INTO sitting VALUES(6,?,?,?)",
+            (
+                json.dumps(items),
+                json.dumps(results),
+                json.dumps(reflections),
+            ),
+        )
+        sitting = connection.execute("SELECT * FROM sitting").fetchone()
+        sections, _ = simulate.protocol_worksheet_sections(sitting)
+        connection.close()
+
+        self.assertIn("equivalent-ratio table", " ".join(sections[0]["strategies"]))
+        self.assertTrue(
+            all("ratio" in question["prompt"] for question in sections[0]["questions"])
+        )
+
+    def test_learner_can_download_only_their_worksheet_without_answer_key(self):
+        self.create_worksheet_sitting()
+        client = TestClient(simulate.app)
+        with patch(
+            "simulate.require_user",
+            return_value={"id": 2, "role": "learner"},
+        ):
+            report = client.get("/protocol-report/44")
+            worksheet = client.get("/protocol-report/44/worksheet.pdf")
+            answer_key = client.get(
+                "/protocol-report/44/worksheet.pdf?answer_key=true"
+            )
+
+        self.assertEqual(report.status_code, 200)
+        self.assertIn(
+            'href="/protocol-report/44/worksheet.pdf">Download practice worksheet (PDF)',
+            report.text,
+        )
+        self.assertNotIn("Download worksheet with answer key", report.text)
+        self.assertEqual(worksheet.status_code, 200)
+        self.assertEqual(worksheet.headers["content-type"], "application/pdf")
+        self.assertTrue(worksheet.content.startswith(b"%PDF-"))
+        self.assertEqual(answer_key.status_code, 403)
+
+        with patch(
+            "simulate.require_user",
+            return_value={"id": 3, "role": "learner"},
+        ):
+            other_learner = client.get("/protocol-report/44/worksheet.pdf")
+        self.assertEqual(other_learner.status_code, 403)
 
     def test_password_reset_hashes_password_and_audits_action(self):
         password = "correct horse battery staple 27"
