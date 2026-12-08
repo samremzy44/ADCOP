@@ -1598,6 +1598,8 @@ a{color:var(--brand);text-decoration:none}.top{background:#111827;color:white;pa
 .flow-list{max-width:920px;margin:auto}.flow-step{display:grid;grid-template-columns:42px minmax(0,1fr);gap:16px;margin:16px 0;padding:20px;background:#fff;border:1px solid var(--line);border-left:6px solid #0f6e56;border-radius:12px}.flow-step.learner{border-left-color:#534ab7}.flow-number{display:grid;place-items:center;width:36px;height:36px;border-radius:50%;background:#e1f5ee;color:#085041;font-weight:800}.flow-step.learner .flow-number{background:#eeedfe;color:#3c3489}.flow-step-header{display:flex;align-items:center;gap:12px;flex-wrap:wrap}.flow-step h2{margin:0;font-size:20px}.flow-role{font-size:12px;font-weight:700;padding:3px 8px;border-radius:20px;background:#e1f5ee;color:#085041}.flow-step.learner .flow-role{background:#eeedfe;color:#3c3489}.flow-subtitle{margin:4px 0 0;color:var(--muted)}.flow-step ul{margin:14px 0 0;padding-left:22px}.flow-step li+li{margin-top:8px}
 .protocol-sheet{max-width:900px;margin:auto}.protocol-block{margin:18px 0;padding:20px;border:1px solid var(--line);background:#fff;border-radius:12px}.protocol-question{padding:16px 0;border-bottom:1px solid var(--line);break-inside:avoid}.protocol-question:last-child{border-bottom:0}.work-area{min-height:54px;width:100%;resize:vertical}.draft-label{display:inline-block;background:#fff7ed;color:#9a3412;border:1px solid #fdba74;border-radius:6px;padding:4px 8px;font-size:12px;font-weight:700}.error-code{max-width:360px}.status-secure{color:#166534}.status-partial{color:#92400e}.status-gap{color:#991b1b}
 .chart-card{margin-top:16px}.chart-scroll{overflow-x:auto}.chart-scroll svg{display:block;width:100%;min-width:520px;height:auto}.chart-label{fill:var(--ink);font-size:13px}.chart-value{fill:var(--muted);font-size:12px;font-weight:700}.chart-track{fill:#edf0f5}.chart-bar{fill:#4f46e5}.chart-empty{color:var(--muted);padding:16px 0}
+.report-entry{display:block;width:100%;margin:8px 0 16px;padding:10px;border:1px solid #cfd5df;border-radius:8px;font:inherit;resize:vertical}
+.status-insufficient{color:#475467}
 @media print{body{background:#fff;font-size:12pt}.top,.footer,.no-print,button,.btn{display:none!important}.wrap,.protocol-sheet{max-width:none;margin:0;padding:0}.hero,.card,.protocol-block{box-shadow:none;border:1px solid #999;background:#fff;color:#000;break-inside:avoid}.work-area{border:0;border-bottom:1px solid #555;min-height:60px}.protocol-question{break-inside:avoid}}
 """
 
@@ -2011,6 +2013,24 @@ def score_protocol_sitting(items: list[dict], form: Any, grade: int) -> tuple[di
         "total_core":sum(result["out_of"] for result in block_results),
     }
     return responses,result,reflection
+
+def protocol_core_signature(grade: int, items: list[dict]) -> tuple[tuple[Any, ...], ...]:
+    """Identify identical core prompts for cautious, descriptive report comparisons."""
+    blueprint = PROTOCOL_BLUEPRINT.get(grade)
+    if not blueprint:
+        return ()
+    block_ids = {block[0] for block in blueprint["blocks"]}
+    return tuple(
+        (
+            item.get("block_id"),
+            item.get("rung"),
+            item.get("kind"),
+            item.get("prompt"),
+            item.get("answer"),
+        )
+        for item in items
+        if item.get("block_id") in block_ids
+    )
 
 PROTOCOL_MATH_STRATEGIES = {
     "place_value": (
@@ -3290,7 +3310,7 @@ def protocol_report(sitting_id:int,request:Request):
     user=require_user(request,["learner","educator","admin"])
     with db() as c:
         sitting=c.execute(
-            "SELECT s.*,u.display_name,u.school_key,u.province,u.school_id FROM protocol_sittings s "
+            "SELECT s.*,u.display_name,u.school_name,u.school_key,u.province,u.school_id FROM protocol_sittings s "
             "JOIN users u ON u.id=s.user_id WHERE s.id=?",
             (sitting_id,),
         ).fetchone()
@@ -3308,13 +3328,113 @@ def protocol_report(sitting_id:int,request:Request):
     reflections=json.loads(sitting["reflection_json"] or "{}")
     items=json.loads(sitting["items_json"])
     items_by_id={item["id"]:item for item in items}
+    blocks_data=results.get("blocks",[])
+    outcomes=results.get("items",{})
+    total_correct=sum(int(block.get("correct",0)) for block in blocks_data)
+    total_core=sum(int(block.get("out_of",0)) for block in blocks_data)
+    def block_evidence_count(block: dict) -> int:
+        return sum(
+            outcomes.get(item_id,{}).get("status") in {"correct","incorrect"}
+            for item_id in block.get("items",[])
+        )
+    secure_count=sum(block.get("status")=="Secure evidence" for block in blocks_data)
+    mixed_count=sum(block.get("status")=="Mixed evidence - check again" for block in blocks_data)
+    support_count=sum(
+        block.get("status")=="Needs investigation" and block_evidence_count(block)>=2
+        for block in blocks_data
+    )
+    insufficient_count=sum(
+        block_evidence_count(block)<2 for block in blocks_data
+    )
+    evidence_count=sum(
+        outcomes.get(item_id,{}).get("status") in {"correct","incorrect"}
+        for block in blocks_data
+        for item_id in block.get("items",[])
+    )
+    strand_totals={}
+    for block in blocks_data:
+        strand=block.get("strand","Unmapped")
+        totals=strand_totals.setdefault(strand,[0,0])
+        totals[0]+=int(block.get("correct",0))
+        totals[1]+=int(block.get("out_of",0))
+    strand_rows="".join(
+        f'<tr><td>{esc(strand)}</td><td>{correct}/{total}</td>'
+        f'<td>{(correct/total*100):.0f}% observed correct</td></tr>'
+        for strand,(correct,total) in strand_totals.items() if total
+    ) or '<tr><td colspan="3">No core evidence recorded.</td></tr>'
+    strand_chart=bar_chart(
+        "protocol-strand-profile",
+        "Observed evidence by curriculum strand",
+        "Bars show the observed share of correct core items, not an estimate of mastery.",
+        [
+            (strand,round(correct/total*100))
+            for strand,(correct,total) in strand_totals.items() if total
+        ],
+    )
+    with db() as c:
+        earlier_sittings=c.execute(
+            "SELECT grade,completed_at,items_json,results_json FROM protocol_sittings "
+            "WHERE user_id=? AND status='completed' AND id<>? "
+            "ORDER BY completed_at DESC,id DESC",
+            (sitting["user_id"],sitting_id),
+        ).fetchall()
+    current_signature=protocol_core_signature(sitting["grade"],items)
+    comparable_sitting=next(
+        (
+            previous for previous in earlier_sittings
+            if previous["grade"]==sitting["grade"]
+            and current_signature
+            and protocol_core_signature(
+                previous["grade"],json.loads(previous["items_json"])
+            )==current_signature
+        ),
+        None,
+    )
+    if comparable_sitting:
+        previous_results=json.loads(comparable_sitting["results_json"] or "{}")
+        previous_blocks=previous_results.get("blocks",[])
+        previous_correct=sum(int(block.get("correct",0)) for block in previous_blocks)
+        previous_total=sum(int(block.get("out_of",0)) for block in previous_blocks)
+        current_percent=total_correct/total_core*100 if total_core else 0
+        previous_percent=previous_correct/previous_total*100 if previous_total else 0
+        progress_section=(
+            '<div class="card" style="margin-top:16px"><h2>Earlier comparable sitting</h2>'
+            f'<p>Earlier: {esc(format_assessment_time(comparable_sitting["completed_at"]))} · '
+            f'{previous_correct}/{previous_total} correct core items ({previous_percent:.0f}%). '
+            f'Current: {total_correct}/{total_core} ({current_percent:.0f}%). '
+            f'Observed difference: {current_percent-previous_percent:+.0f} percentage points.</p>'
+            '<p class="muted">The grade and core prompts match. Treat this as a descriptive comparison only: '
+            'administration conditions and scoring-version metadata are not recorded, and seeing the same prompts again may affect responses. '
+            'It is not proof of learning growth.</p></div>'
+        )
+    else:
+        progress_section=(
+            '<div class="card" style="margin-top:16px"><h2>Progress monitoring</h2>'
+            '<p>No earlier sitting with the same grade and core prompts was found. Other assessment results '
+            'should be considered separately because content comparability is not established.</p></div>'
+        )
     started=datetime.fromisoformat(sitting["started_at"].replace("Z","+00:00"))
     completed=datetime.fromisoformat(sitting["completed_at"].replace("Z","+00:00"))
     duration=max(0,int((completed-started).total_seconds()))
     blocks=[]
-    for block in results.get("blocks",[]):
-        status_class="status-secure" if block["status"]=="Secure evidence" else ("status-partial" if block["correct"]==2 else "status-gap")
-        rung=(f'Grade {block["lowest_broken_rung"]}' if block["lowest_broken_rung"] else "No break recorded")
+    for block in blocks_data:
+        observed_in_block=block_evidence_count(block)
+        display_status=(
+            "Not yet established" if observed_in_block<2 else block["status"]
+        )
+        status_class=(
+            "status-insufficient" if observed_in_block<2
+            else "status-secure" if block["status"]=="Secure evidence"
+            else "status-partial" if block["correct"]==2
+            else "status-gap"
+        )
+        rung=(
+            "Not enough evidence"
+            if observed_in_block<2
+            else f'Grade {block["lowest_broken_rung"]}'
+            if block["lowest_broken_rung"]
+            else "No break recorded"
+        )
         item_details=[]
         for item_id in block["items"]:
             item=items_by_id[item_id]
@@ -3346,30 +3466,152 @@ def protocol_report(sitting_id:int,request:Request):
             )
         details="".join(item_details) or "<p>All four ladder items were correct.</p>"
         action=(
-            f"Continue with grade-level work. Review after 2 to 3 weeks."
-            if block["status"]=="Secure evidence"
+            "Too few responses were recorded to interpret this block. Gather more evidence with a brief follow-up check."
+            if observed_in_block<2
             else (
-                f"Targeted practice from the {rung} rung, then a varied short re-check in 1 to 2 weeks."
-                if block["status"]=="Mixed evidence - check again"
-                else f"Teacher investigation and small-group reteaching starting at the {rung} rung; re-check in 1 to 2 weeks."
+                f"Continue with grade-level work. Review after 2 to 3 weeks."
+                if block["status"]=="Secure evidence"
+                else (
+                    f"Targeted practice from the {rung} rung, then a varied short re-check in 1 to 2 weeks."
+                    if block["status"]=="Mixed evidence - check again"
+                    else f"Teacher investigation and small-group reteaching starting at the {rung} rung; re-check in 1 to 2 weeks."
+                )
             )
         )
         required_exercise=(
-            f'<p><b>Required exercise:</b> Complete five new {esc(block["title"])} problems starting at the {esc(rung)} rung. '
-            'Show every method, correct any mistakes, and have a teacher check for at least 4/5 before the 2–3 week re-check.</p>'
-            if block["status"]!="Secure evidence" else ""
+            f'<p><b>Optional practice:</b> A teacher may offer five new {esc(block["title"])} problems starting at the {esc(rung)} rung. '
+            'Ask the learner to show their method, then review the work before choosing a follow-up check.</p>'
+            if block["status"]!="Secure evidence" and observed_in_block>=2 else ""
         )
         blocks.append(
             f'<section class="protocol-block"><h3>{esc(block["title"])} · {block["correct"]}/4 '
-            f'<span class="{status_class}">{esc(block["status"])}</span></h3>'
-            f'<p>Lowest broken rung: {esc(rung)}. {esc(action)}</p>{required_exercise}{details}</section>'
+            f'<span class="{status_class}">{esc(display_status)}</span></h3>'
+            f'<p>Follow-up marker: {esc(rung)}. {esc(action)}</p>{required_exercise}{details}</section>'
         )
+    core_outcomes=[
+        outcomes.get(item_id,{})
+        for block in blocks_data
+        for item_id in block.get("items",[])
+    ]
+    incorrect_count=sum(
+        outcome.get("status")=="incorrect" for outcome in core_outcomes
+    )
+    coded_counts={
+        code:sum(
+            outcome.get("status")=="incorrect" and outcome.get("error_code")==code
+            for outcome in core_outcomes
+        )
+        for code in ("C","P","F","R")
+    }
+    not_attempted_count=sum(
+        outcome.get("status")=="not_attempted" for outcome in core_outcomes
+    )
+    coded_total=sum(coded_counts.values())
+    error_rows="".join(
+        f'<tr><td>{esc(PROTOCOL_ERROR_CODES[code])}</td><td>{count}</td></tr>'
+        for code,count in coded_counts.items()
+    )
+    error_rows+=(
+        f'<tr><td>Incorrect responses awaiting teacher review</td>'
+        f'<td>{max(0,incorrect_count-coded_total)}</td></tr>'
+        f'<tr><td>Not attempted / stopped by rule</td><td>{not_attempted_count}</td></tr>'
+    )
+    error_section=(
+        '<div class="card" style="margin-top:16px"><h2>Observed response patterns</h2>'
+        f'<p>Teacher-coded responses: {coded_total} of {incorrect_count} incorrect core responses. '
+        'Counts below are based only on codes a teacher selected; ADCOP does not infer a cause from a wrong answer.</p>'
+        f'<table><tr><th>Teacher-selected category</th><th>Count</th></tr>{error_rows}</table></div>'
+    )
+    priority_blocks=sorted(
+        (
+            block for block in blocks_data
+            if block.get("status")!="Secure evidence"
+        ),
+        key=lambda block:int(block.get("correct",0)),
+    )[:3]
+    recommendation_cards=[]
+    for block in priority_blocks:
+        ladder=sorted(
+            (
+                items_by_id[item_id]
+                for item_id in block.get("items",[])
+                if item_id in items_by_id
+            ),
+            key=lambda item:int(item.get("rung") or 99),
+        )
+        anchor=next(
+            (
+                item for item in ladder
+                if outcomes.get(item["id"],{}).get("status")!="correct"
+            ),
+            ladder[0] if ladder else None,
+        )
+        if not anchor:
+            continue
+        outcome=outcomes.get(anchor["id"],{})
+        kind=protocol_worksheet_item_kind(anchor)
+        reflection=reflections.get(block.get("strand",""),"")
+        strategies=protocol_worksheet_strategies(
+            kind,outcome.get("error_code"),reflection
+        )
+        strategy=(
+            "Gather more evidence with a brief follow-up check before deciding on reteaching."
+            if block_evidence_count(block)<2
+            else " ".join(strategies)
+        )
+        rung_grade=anchor.get("rung_grade")
+        recommendation_start=(
+            "Gather more evidence before interpreting a rung."
+            if block_evidence_count(block)<2
+            else f"Possible starting point: Grade {esc(rung_grade)} rung."
+        )
+        recommendation_cards.append(
+            f'<li><b>{esc(block.get("title","Mathematics skill"))}</b> · '
+            f'{int(block.get("correct",0))}/{int(block.get("out_of",4))} correct · '
+            f'{esc(block.get("strand",""))}. '
+            f'Consider starting with: {esc(strategy)} '
+            f'{recommendation_start} '
+            'Re-check with a varied short task in 1 to 2 weeks. '
+            'This is an option for teacher judgement, not an automatic instruction.</li>'
+        )
+    recommendations_section=(
+        '<div class="card" style="margin-top:16px"><h2>Teaching options and follow-up</h2>'
+        '<p>Prioritised from the current evidence; confirm with classwork and learner explanation.</p>'
+        f'<ol>{"".join(recommendation_cards) if recommendation_cards else "<li>No priority block identified; consider extension or a broader check.</li>"}</ol>'
+        '<p><b>CAPS link:</b> the grade and strand are shown for each skill; specific CAPS skill references '
+        'have not been mapped in this prototype.</p>'
+        '<label>Intervention tried<textarea class="report-entry" rows="3"></textarea></label>'
+        '<label>Follow-up date and result<textarea class="report-entry" rows="3"></textarea></label>'
+        '<p class="muted">These notes are for printing or local classroom use and are not saved by ADCOP.</p></div>'
+    )
+    prerequisite_blocks=[
+        block for block in blocks_data
+        if block.get("status")!="Secure evidence"
+    ]
+    prerequisite_rows="".join(
+        (
+            f'<li><b>{esc(block.get("title","Mathematics skill"))}:</b> '
+            f'only {block_evidence_count(block)}/4 responses provide evidence; '
+            'gather more information before interpreting a rung.</li>'
+            if block_evidence_count(block)<2 else
+            f'<li><b>{esc(block.get("title","Mathematics skill"))}:</b> '
+            f'investigate the Grade {esc(block.get("lowest_broken_rung") or "—")} rung first. '
+            'An unanswered item or the prototype stop rule can also produce this marker; it does not prove a prerequisite gap.</li>'
+        )
+        for block in prerequisite_blocks
+    ) or "<li>No earlier rung was flagged for follow-up in this sitting.</li>"
+    prerequisite_section=(
+        '<div class="card" style="margin-top:16px"><h2>Possible foundational knowledge to investigate</h2>'
+        f'<ul>{prerequisite_rows}</ul>'
+        '<p class="muted">The protocol rung is a starting point for investigation, not a validated dependency '
+        'relationship. This report does not claim that a foundational gap caused a later difficulty.</p></div>'
+    )
     reflection_rows="".join(
         f'<tr><td>{esc(strand)}</td><td>{esc(reflections.get(strand) or "Not recorded").title()}</td></tr>'
         for strand in PROTOCOL_STRANDS
     )
     coded_note=(
-        '<p>For each incorrect item, apply one C, P, F or R code. R is a prompt to compare numerical and word-problem performance; it is not a diagnosis.</p>'
+        '<p>Use C, P, F or R only when the response or working supports that interpretation. A wrong multiple-choice answer alone may not reveal the cause; leave the code unset and investigate if evidence is limited. R prompts a comparison of numerical and word-problem performance and is not a diagnosis.</p>'
         if user["role"] in {"educator","admin"} else ""
     )
     supplementary_rows="".join(
@@ -3380,20 +3622,37 @@ def protocol_report(sitting_id:int,request:Request):
         f'<div class="card" style="margin-top:16px"><h2>Supplementary items</h2><table><tr><th>Item group</th><th>Type</th><th>Outcome</th></tr>{supplementary_rows}</table></div>'
         if supplementary_rows else ""
     )
-    display_name=f' · {esc(sitting["display_name"])}' if user["role"]!="learner" else ""
+    display_name=f' · {esc(sitting["display_name"])}'
+    school_profile=" · ".join(
+        esc(value) for value in (sitting["school_name"],sitting["province"]) if value
+    ) or "Not recorded"
     body=(
         f'<section class="hero"><h1>Grade {sitting["grade"]} diagnostic report{display_name}</h1>'
         f'<p>Started {esc(format_assessment_time(sitting["started_at"]))} · Submitted {esc(format_assessment_time(sitting["completed_at"]))} '
         f'· Elapsed {esc(format_duration(duration))} (suggested {sitting["target_minutes"]} min)</p></section>'
+        f'<div class="card"><h2>Learner profile</h2><p>Grade {sitting["grade"]} · '
+        f'{school_profile} · Assessment submitted {esc(format_assessment_time(sitting["completed_at"]))}</p></div>'
         '<div class="notice"><b>Draft diagnostic:</b> Item difficulty, curriculum alignment and generated questions need expert review. '
         'Use results as prompts for teacher investigation, not as validated mastery scores or high-stakes decisions. '
         'The written protocol’s item totals and named blocks imply more than the approximate 50–60% Numbers weighting in Grades 4–6; reconcile this blueprint before piloting.</div>'
+        f'<div class="grid" style="margin-top:16px"><div class="card"><div class="muted">Observed core responses correct</div>'
+        f'<div class="metric">{total_correct}/{total_core}</div><small>{(total_correct/total_core*100 if total_core else 0):.0f}% observed correct; not a mastery probability</small></div>'
+        f'<div class="card"><div class="muted">Areas of relative strength</div><div class="metric">{secure_count}</div><small>Provisional secure-evidence blocks</small></div>'
+        f'<div class="card"><div class="muted">Developing evidence</div><div class="metric">{mixed_count}</div><small>Blocks marked check again</small></div>'
+        f'<div class="card"><div class="muted">Need support</div><div class="metric">{support_count}</div><small>At least two responses recorded</small></div>'
+        f'<div class="card"><div class="muted">Not yet established</div><div class="metric">{insufficient_count}</div><small>Fewer than two responses in the block</small></div></div>'
+        '<p class="muted">Counts describe this sitting only. A block with fewer than two attempted responses is not counted as a support gap.</p>'
         f'<div class="card"><h2>Sub-skill profile</h2><p>{results.get("total_correct",0)} correct across '
         f'{results.get("total_core",0)} core ladder items. Two correct out of four means “check again”, not a firm label.</p>'
-        f'{"".join(blocks)}</div>{supplementary_section}{coded_note}<div class="card" style="margin-top:16px"><h2>Learner reflection</h2>'
+        f'{"".join(blocks)}</div>{strand_chart}<div class="card" style="margin-top:16px"><h2>Observed strand results</h2>'
+        f'<table><tr><th>Strand as assessed</th><th>Correct core items</th><th>Observed result</th></tr>{strand_rows}</table>'
+        f'</div>{prerequisite_section}{error_section}{supplementary_section}{coded_note}{progress_section}'
+        f'{recommendations_section}<div class="card" style="margin-top:16px"><h2>Learner reflection</h2>'
         f'<table><tr><th>Strand</th><th>Reflection</th></tr>{reflection_rows}</table></div>'
-        '<div class="card" style="margin-top:16px"><h2>Follow-up</h2><p>Group learners by shared sub-skill gaps. Review this report within 1 to 2 days, plan small-group reteaching, '
-        'and re-check priority gaps with an 8 to 10 item quiz after 2 to 3 weeks or early next term.</p></div>'
+        '<div class="card" style="margin-top:16px"><h2>Teacher observations</h2>'
+        '<p>Use classroom work and learner explanations to confirm, refine or override this report.</p>'
+        '<label>Observation<textarea class="report-entry" rows="4"></textarea></label>'
+        '<p class="muted">This note is for printing or local classroom use and is not saved by ADCOP. Use your browser print dialog to print or save this report as a PDF.</p></div>'
     )
     worksheet_links=""
     if user["role"] in {"learner","educator","admin"}:

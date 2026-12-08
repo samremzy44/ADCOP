@@ -77,6 +77,7 @@ class AdminRecoveryTests(unittest.TestCase):
                 "title": "Common fractions",
                 "strand": "Numbers, Operations and Relationships",
                 "correct": 1,
+                "out_of": 4,
                 "status": "Needs investigation",
                 "lowest_broken_rung": 5,
                 "items": ["fraction_rung_2"],
@@ -101,6 +102,9 @@ class AdminRecoveryTests(unittest.TestCase):
         with closing(sqlite3.connect(simulate.DB_PATH)) as connection, connection:
             connection.execute(
                 "ALTER TABLE users ADD COLUMN school_key TEXT NOT NULL DEFAULT ''"
+            )
+            connection.execute(
+                "ALTER TABLE users ADD COLUMN school_name TEXT NOT NULL DEFAULT ''"
             )
             connection.execute(
                 "ALTER TABLE users ADD COLUMN province TEXT NOT NULL DEFAULT ''"
@@ -224,6 +228,135 @@ class AdminRecoveryTests(unittest.TestCase):
         ):
             other_learner = client.get("/protocol-report/44/worksheet.pdf")
         self.assertEqual(other_learner.status_code, 403)
+
+    def test_teacher_protocol_report_summarizes_evidence_and_offers_teaching_actions(self):
+        self.create_worksheet_sitting()
+        second_item = {
+            "id": "fraction_rung_3",
+            "block_id": "fractions",
+            "kind": "fractions",
+            "rung": 3,
+            "rung_grade": 5,
+            "prompt": "Calculate 2/5 + 1/5.",
+        }
+        with closing(sqlite3.connect(simulate.DB_PATH)) as connection, connection:
+            items_json, results_json = connection.execute(
+                "SELECT items_json,results_json FROM protocol_sittings WHERE id=44"
+            ).fetchone()
+            items = json.loads(items_json)
+            items.append(second_item)
+            results = json.loads(results_json)
+            results["blocks"][0]["items"].append(second_item["id"])
+            results["items"][second_item["id"]] = {
+                "status": "incorrect",
+                "error_code": None,
+                "answer": "3/5",
+                "method": "",
+            }
+            connection.execute(
+                "UPDATE protocol_sittings SET items_json=?,results_json=? WHERE id=44",
+                (json.dumps(items), json.dumps(results)),
+            )
+        client = TestClient(simulate.app)
+        with (
+            patch(
+                "simulate.require_user",
+                return_value={"id": 3, "role": "educator"},
+            ),
+            patch("simulate.same_school", return_value=True),
+            patch("simulate.consent_ok", return_value=True),
+        ):
+            response = client.get("/protocol-report/44")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("Observed core responses correct", response.text)
+        self.assertIn("Observed evidence by curriculum strand", response.text)
+        self.assertIn("Possible foundational knowledge to investigate", response.text)
+        self.assertIn("Observed response patterns", response.text)
+        self.assertIn("Procedural error</td><td>1", response.text)
+        self.assertIn("Teaching options and follow-up", response.text)
+        self.assertIn("equivalent fractions", response.text)
+        self.assertIn("Teacher observations", response.text)
+        self.assertIn("not saved by ADCOP", response.text)
+        self.assertIn("does not prove a prerequisite gap", response.text)
+
+    def test_protocol_core_signature_requires_same_core_prompts(self):
+        first_form = simulate.protocol_assessment_items(5, 10)
+        repeated_form = simulate.protocol_assessment_items(5, 20)
+        changed_form = simulate.protocol_assessment_items(5, 20)
+        changed_form[3]["prompt"] = "A changed question"
+
+        self.assertEqual(
+            simulate.protocol_core_signature(5, first_form),
+            simulate.protocol_core_signature(5, repeated_form),
+        )
+        self.assertNotEqual(
+            simulate.protocol_core_signature(5, first_form),
+            simulate.protocol_core_signature(5, changed_form),
+        )
+
+    def test_teacher_report_marks_too_little_evidence_as_not_established(self):
+        self.create_worksheet_sitting()
+        with closing(sqlite3.connect(simulate.DB_PATH)) as connection, connection:
+            results = json.loads(
+                connection.execute(
+                    "SELECT results_json FROM protocol_sittings WHERE id=44"
+                ).fetchone()[0]
+            )
+            results["blocks"][0]["correct"] = 0
+            results["items"]["fraction_rung_2"].update(
+                {"status": "not_attempted", "error_code": "N", "answer": ""}
+            )
+            connection.execute(
+                "UPDATE protocol_sittings SET results_json=? WHERE id=44",
+                (json.dumps(results),),
+            )
+
+        with (
+            patch(
+                "simulate.require_user",
+                return_value={"id": 3, "role": "educator"},
+            ),
+            patch("simulate.same_school", return_value=True),
+            patch("simulate.consent_ok", return_value=True),
+        ):
+            response = TestClient(simulate.app).get("/protocol-report/44")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("Not yet established", response.text)
+        self.assertIn("0/4 responses provide evidence", response.text)
+        self.assertNotIn("Optional practice:", response.text)
+
+    def test_teacher_report_compares_only_matching_prior_core_prompts(self):
+        self.create_worksheet_sitting()
+        with closing(sqlite3.connect(simulate.DB_PATH)) as connection, connection:
+            connection.execute(
+                """
+                INSERT INTO protocol_sittings(
+                    user_id,grade,target_minutes,status,started_at,completed_at,
+                    items_json,answers_json,results_json,reflection_json
+                )
+                SELECT user_id,grade,target_minutes,'completed',
+                    '2026-12-05T08:00:00+00:00','2026-12-05T08:20:00+00:00',
+                    items_json,answers_json,results_json,reflection_json
+                FROM protocol_sittings WHERE id=44
+                """
+            )
+
+        with (
+            patch(
+                "simulate.require_user",
+                return_value={"id": 3, "role": "educator"},
+            ),
+            patch("simulate.same_school", return_value=True),
+            patch("simulate.consent_ok", return_value=True),
+        ):
+            response = TestClient(simulate.app).get("/protocol-report/44")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("Earlier comparable sitting", response.text)
+        self.assertIn("Observed difference: +0 percentage points", response.text)
+        self.assertIn("not proof of learning growth", response.text)
 
     def test_password_reset_hashes_password_and_audits_action(self):
         password = "correct horse battery staple 27"

@@ -37,6 +37,15 @@ route redirects to the protocol diagnostic. Learners can view their dated
 report history, while linked educators and administrators can review completed
 reports from `/educator/protocol-summary`.
 
+Completed protocol reports include observed correct-response summaries,
+strand-level evidence, teacher-coded response patterns, optional teaching
+actions, follow-up note space and a cautious comparison when an earlier sitting
+has the same grade and core prompts. Scores describe this draft assessment and
+are not mastery probabilities; limited response evidence is marked
+"Not yet established." Teacher notes are printable but are not stored, and
+recommendations and rung markers do not establish causes or replace teacher
+judgement.
+
 Registration starts with a learner or educator choice. Educators can search the
 official school masterlist by name or EMIS code, confirm the school and province,
 and request access with a separate educator form. Requests remain pending until
