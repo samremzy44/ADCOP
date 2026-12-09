@@ -37,6 +37,18 @@ route redirects to the protocol diagnostic. Learners can view their dated
 report history, while linked educators and administrators can review completed
 reports from `/educator/protocol-summary`.
 
+The diagnostic uses a grade-specific topic crosswalk to the supplied 2023/24
+multigrade mathematics Annual Teaching Plans for Grades 4–9. At sitting start,
+the South African local date is mapped to a term and ATP week using the official
+national school calendar; only question blocks scheduled by that point are
+included. The sitting records the ATP topic and expected term/week for each
+question. This estimates planned pacing and does not confirm what an individual
+class has actually covered. The crosswalk is a draft and still requires review
+by a mathematics specialist. Official school-term dates are currently
+configured for 2026 only; the app reports an unavailable-calendar error rather
+than guessing for another year. Calendar updates should be verified against
+the [DBE school calendar](https://www.education.gov.za/SchoolCalendar.aspx).
+
 Completed protocol reports include observed correct-response summaries,
 strand-level evidence, teacher-coded response patterns, optional teaching
 actions, follow-up note space and a cautious comparison when an earlier sitting

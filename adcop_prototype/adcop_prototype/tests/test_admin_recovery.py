@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from datetime import date
 import re
 from unittest.mock import Mock, patch
 
@@ -618,6 +619,179 @@ class AdminRecoveryTests(unittest.TestCase):
         self.assertIn("learners cannot access the answer key", guide_response.text)
         self.assertIn("how each mathematics strand felt: easy, okay or hard", guide_response.text)
         self.assertNotIn("Important cautions", guide_response.text)
+
+
+class ProtocolATPCurriculumTests(unittest.TestCase):
+    def test_assessment_page_previews_topics_for_the_assessment_date(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            original_db_path = simulate.DB_PATH
+            simulate.DB_PATH = str(Path(temp_dir) / "assessment.sqlite3")
+            try:
+                with closing(sqlite3.connect(simulate.DB_PATH)) as connection:
+                    connection.execute(
+                        """
+                        CREATE TABLE protocol_sittings(
+                            id INTEGER PRIMARY KEY,
+                            user_id INTEGER NOT NULL,
+                            grade INTEGER NOT NULL,
+                            target_minutes INTEGER NOT NULL,
+                            status TEXT NOT NULL,
+                            started_at TEXT NOT NULL,
+                            completed_at TEXT,
+                            items_json TEXT NOT NULL,
+                            answers_json TEXT,
+                            results_json TEXT,
+                            reflection_json TEXT
+                        )
+                        """
+                    )
+
+                with (
+                    patch(
+                        "simulate.require_user",
+                        return_value={"id": 2, "role": "learner", "grade": 4},
+                    ),
+                    patch("simulate.consent_ok", return_value=True),
+                    patch(
+                        "simulate.south_african_today",
+                        return_value=date(2026, 1, 20),
+                    ),
+                ):
+                    response = TestClient(simulate.app).get("/protocol-assessment")
+
+                self.assertEqual(response.status_code, 200)
+                self.assertIn("Term 1, Week 2", response.text)
+                self.assertIn(
+                    "Whole numbers: counting, ordering and place value",
+                    response.text,
+                )
+                self.assertNotIn("Addition and subtraction with regrouping", response.text)
+            finally:
+                simulate.DB_PATH = original_db_path
+
+    def test_assessment_items_follow_grade_and_assessment_week(self):
+        early_items = simulate.protocol_assessment_items(
+            4, 17, date(2026, 1, 20)
+        )
+        early_core = [
+            item
+            for item in early_items
+            if not item["warmup"] and not item["challenge"]
+        ]
+
+        self.assertEqual(simulate.atp_position_for_date(4, date(2026, 1, 20)), (1, 2))
+        self.assertEqual({item["block_id"] for item in early_core}, {"place_value"})
+        self.assertEqual(len(early_core), 4)
+        self.assertTrue(
+            all(
+                item["atp_reference"]
+                == "Whole numbers: counting, ordering and place value"
+                for item in early_items
+            )
+        )
+
+        later_items = simulate.protocol_assessment_items(
+            4, 17, date(2026, 2, 16)
+        )
+        later_core = [
+            item
+            for item in later_items
+            if not item["warmup"] and not item["challenge"]
+        ]
+        self.assertEqual(
+            {item["block_id"] for item in later_core},
+            {"place_value", "add_subtract"},
+        )
+
+    def test_break_uses_last_completed_term_and_unknown_year_fails_explicitly(self):
+        self.assertEqual(
+            simulate.atp_position_for_date(4, date(2026, 4, 2)),
+            (1, 10),
+        )
+        with self.assertRaisesRegex(ValueError, "No confirmed South African school calendar"):
+            simulate.atp_position_for_date(4, date(2027, 1, 15))
+
+    def test_grade_five_patterns_replace_content_not_in_supplied_atp(self):
+        grade_five_blocks = {
+            block[0] for block in simulate.PROTOCOL_BLUEPRINT[5]["blocks"]
+        }
+        self.assertIn("patterns", grade_five_blocks)
+        self.assertNotIn("decimals", grade_five_blocks)
+
+        items = simulate.protocol_assessment_items(
+            5, 23, date(2026, 5, 25)
+        )
+        core_blocks = {
+            item["block_id"]
+            for item in items
+            if not item["warmup"] and not item["challenge"]
+        }
+        self.assertIn("patterns", core_blocks)
+
+    def test_data_questions_match_the_grade_specific_atp_content(self):
+        grade_seven_items = simulate.protocol_assessment_items(
+            7, 19, date(2026, 9, 10)
+        )
+        graph_items = [
+            item for item in grade_seven_items if item["block_id"] == "data_handling"
+        ]
+        self.assertTrue(graph_items)
+        self.assertTrue(
+            all("line graph" in item["prompt"] for item in graph_items)
+        )
+
+        grade_six_items = simulate.protocol_assessment_items(
+            6, 19, date(2026, 12, 1)
+        )
+        data_prompts = [
+            item["prompt"]
+            for item in grade_six_items
+            if item["kind"] == "data"
+        ]
+        self.assertTrue(any("median" in prompt for prompt in data_prompts))
+        self.assertTrue(any("mode" in prompt for prompt in data_prompts))
+        self.assertFalse(any("mean" in prompt for prompt in data_prompts))
+
+    def test_grade_eight_integer_block_uses_integer_questions(self):
+        items = simulate.protocol_assessment_items(
+            8, 29, date(2026, 2, 2)
+        )
+        integer_items = [
+            item for item in items if item["block_id"] == "integers"
+        ]
+
+        self.assertEqual(len(integer_items), 4)
+        self.assertTrue(all(item["kind"] == "integers" for item in integer_items))
+        self.assertTrue(all("-" in item["prompt"] for item in integer_items))
+
+    def test_all_supported_grades_have_atp_references_by_year_end(self):
+        for grade in range(4, 10):
+            with self.subTest(grade=grade):
+                items = simulate.protocol_assessment_items(
+                    grade, 37, date(2026, 12, 1)
+                )
+                self.assertTrue(
+                    any(not item["warmup"] for item in items)
+                )
+                self.assertTrue(
+                    all("atp_reference" in item for item in items)
+                )
+
+    def test_scoring_uses_the_number_of_topics_available_in_the_sitting(self):
+        items = simulate.protocol_assessment_items(
+            4, 31, date(2026, 1, 20)
+        )
+        form = {
+            f"answer_{item['id']}": item["answer"]
+            for item in items
+        }
+
+        _, results, _ = simulate.score_protocol_sitting(items, form, 4)
+
+        self.assertEqual(len(results["blocks"]), 1)
+        self.assertEqual(results["blocks"][0]["block_id"], "place_value")
+        self.assertEqual(results["blocks"][0]["out_of"], 4)
+        self.assertEqual(results["blocks"][0]["status"], "Secure evidence")
 
 
 if __name__ == "__main__":

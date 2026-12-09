@@ -19,8 +19,19 @@ from functools import lru_cache
 from io import BytesIO
 from email.message import EmailMessage
 from html import escape as html_escape
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Optional, Any
+
+from atp_curriculum import (
+    ATP_CHALLENGE_TOPICS,
+    ATP_FLUENCY_TOPIC,
+    ATP_PROTOCOL_TOPICS,
+    ATP_SOURCE,
+    SCHOOL_CALENDAR_SOURCE,
+    atp_position_for_date,
+    challenge_topic_is_scheduled,
+    topic_is_scheduled,
+)
 
 from fastapi import FastAPI, Request, Form, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
@@ -883,7 +894,7 @@ PROTOCOL_BLUEPRINT = {
         ("place_value","Place value to 6 digits","Numbers, Operations and Relationships","place_value"),
         ("multiplication_division","Multiplication and division","Numbers, Operations and Relationships","multiply_divide"),
         ("fractions","Common fractions","Numbers, Operations and Relationships","fractions"),
-        ("decimals","Tenths and hundredths","Numbers, Operations and Relationships","decimals"),
+        ("patterns","Geometric and numeric patterns","Patterns, Functions and Algebra","patterns"),
         ("measurement","Measurement and perimeter","Measurement","measurement"),
     ]},
     6: {"minutes":35,"items":28,"challenge":1,"extra":0,"blocks":[
@@ -901,16 +912,16 @@ PROTOCOL_BLUEPRINT = {
         ("ratio_rate","Ratio and rate","Numbers, Operations and Relationships","ratio"),
         ("algebra_patterns","Algebraic patterns","Patterns, Functions and Algebra","patterns"),
         ("area_perimeter","Area and perimeter","Measurement","measurement"),
-        ("data_handling","Data handling","Data Handling","data"),
+        ("data_handling","Interpreting graphs","Data Handling","data"),
     ]},
     8: {"minutes":45,"items":34,"challenge":2,"extra":1,"blocks":[
-        ("integers","Integers","Numbers, Operations and Relationships","add_subtract"),
+        ("integers","Integers","Numbers, Operations and Relationships","integers"),
         ("fractions_decimals_percentages","Fractions, decimals and percentages","Numbers, Operations and Relationships","fractions_decimals_percentages"),
         ("exponents","Exponents and order of operations","Numbers, Operations and Relationships","exponents_order"),
         ("ratio_proportion","Ratio and proportion","Numbers, Operations and Relationships","ratio"),
         ("equations","Simple equations","Patterns, Functions and Algebra","algebra"),
         ("geometry","Geometry basics","Space and Shape","geometry"),
-        ("data_handling","Data handling","Data Handling","data"),
+        ("data_handling","Interpreting graphs","Data Handling","data"),
     ]},
     9: {"minutes":45,"items":36,"challenge":1,"extra":0,"blocks":[
         ("integer_fraction_fluency","Integer and fraction fluency","Numbers, Operations and Relationships","integer_fraction"),
@@ -920,7 +931,7 @@ PROTOCOL_BLUEPRINT = {
         ("algebraic_expressions","Algebraic expressions","Patterns, Functions and Algebra","algebra_expression"),
         ("equations","Solving equations","Patterns, Functions and Algebra","algebra"),
         ("pythagoras_prerequisites","Pythagoras prerequisites","Space and Shape","pythagoras"),
-        ("data_handling","Data handling","Data Handling","data"),
+        ("data_handling","Interpreting graphs","Data Handling","data"),
     ]},
 }
 
@@ -1144,7 +1155,31 @@ def _protocol_item_values(kind: str, grade: int, rung: int, index: int) -> tuple
         return prompt,answer,[str(a+b),str(a*a+b*b+1),str(abs(a*a-b*b))],explanation
     if kind == "data":
         base=level+index
-        if index%2:
+        if grade >= 7:
+            days=("Monday","Tuesday","Wednesday","Thursday","Friday")
+            values=(base+2,base+6,base+3,base+8,base+5)
+            graph_data=", ".join(
+                f"{day}: {value}" for day,value in zip(days,values)
+            )
+            if index%2:
+                highest=max(range(len(values)),key=values.__getitem__)
+                answer=days[highest]
+                prompt=(
+                    f"A line graph records values for five days ({graph_data}). "
+                    "On which day was the highest value recorded?"
+                )
+                explanation=f"The highest value is {values[highest]}, recorded on {answer}."
+                candidates=[day for day in days if day!=answer][:3]
+            else:
+                selected=(index+rung)%len(days)
+                answer=str(values[selected])
+                prompt=(
+                    f"A line graph records values for five days ({graph_data}). "
+                    f"What value was recorded on {days[selected]}?"
+                )
+                explanation=f"The graph gives {answer} for {days[selected]}."
+                candidates=[str(values[(selected+offset)%len(values)]) for offset in (1,2,3)]
+        elif grade == 6 and index%4 == 2:
             values=[base+5,base+1,base+7,base+3,base+4]
             ordered=sorted(values)
             answer=str(ordered[2])
@@ -1152,119 +1187,280 @@ def _protocol_item_values(kind: str, grade: int, rung: int, index: int) -> tuple
             explanation=f"Order the data; the middle value is {answer}."
             candidates=[str(ordered[1]),str(ordered[3]),str(sum(values)//len(values))]
         else:
-            values=[base+1,base+3,base+4,base+6,base+11]
-            mean_value=sum(values)//len(values)
-            answer=str(mean_value)
-            prompt=f"Find the mean of: {', '.join(str(v) for v in values)}."
-            explanation=f"Add the values and divide by 5; the mean is {answer}."
-            candidates=[str(mean_value+1),str(mean_value-1),str(sorted(values)[2])]
+            values=[base+1,base+3,base+3,base+5,base+7]
+            answer=str(base+3)
+            prompt=f"Find the mode of: {', '.join(str(v) for v in values)}."
+            explanation=f"The value {answer} appears most often, so it is the mode."
+            candidates=[str(base+1),str(base+5),str(base+7)]
         return prompt,answer,candidates,explanation
     raise ValueError(f"Unknown protocol item type: {kind}")
 
-def protocol_assessment_items(grade: int, form_seed: int = 0) -> list[dict]:
+def protocol_assessment_items(
+    grade: int,
+    form_seed: int = 0,
+    assessment_date: Optional[date] = None,
+) -> list[dict]:
     blueprint = PROTOCOL_BLUEPRINT[grade]
+    position = (
+        atp_position_for_date(grade, assessment_date)
+        if assessment_date is not None
+        else None
+    )
     items = []
-    for index in range(1,4):
-        kind = ("place_value","add_subtract","multiply_divide")[index-1]
-        prompt,answer,distractors,explanation = _protocol_item_values(kind,grade,max(1,index),index)
-        item_id=f"g{grade}_warmup_{form_seed}_{index}"
-        items.append({
-            "id":item_id,"block_id":"warmup","block_title":"Warm-up",
-            "strand":"Warm-up","kind":kind,"rung":index,"rung_grade":max(2,grade-3+index),
-            "prompt":prompt,"answer":answer,            "options":_protocol_options(answer,distractors,form_seed+sum(map(ord,item_id))),
-            "explanation":explanation,"warmup":True,"challenge":False,"word_problem":False,
-        })
-    for block_id,title,strand,kind in blueprint["blocks"]:
-        for rung in range(1,5):
+
+    def add_atp_reference(item: dict, reference: tuple[int, int, str]) -> None:
+        if position is None:
+            return
+        item.update(
+            {
+                "atp_reference": reference[2],
+                "atp_term": reference[0],
+                "atp_week": reference[1],
+                "assessment_term": position[0],
+                "assessment_week": position[1],
+            }
+        )
+
+    if assessment_date is None:
+        for index in range(1, 4):
+            kind = ("place_value", "add_subtract", "multiply_divide")[index - 1]
+            prompt, answer, distractors, explanation = _protocol_item_values(
+                kind, grade, max(1, index), index
+            )
+            item_id = f"g{grade}_warmup_{form_seed}_{index}"
+            items.append(
+                {
+                    "id": item_id,
+                    "block_id": "warmup",
+                    "block_title": "Warm-up",
+                    "strand": "Warm-up",
+                    "kind": kind,
+                    "rung": index,
+                    "rung_grade": max(2, grade - 3 + index),
+                    "prompt": prompt,
+                    "answer": answer,
+                    "options": _protocol_options(
+                        answer, distractors, form_seed + sum(map(ord, item_id))
+                    ),
+                    "explanation": explanation,
+                    "warmup": True,
+                    "challenge": False,
+                    "word_problem": False,
+                }
+            )
+
+    core_items = []
+    for block_id, title, strand, kind in blueprint["blocks"]:
+        reference = ATP_PROTOCOL_TOPICS.get(grade, {}).get(block_id)
+        if assessment_date is not None and (
+            reference is None
+            or not topic_is_scheduled(grade, block_id, *position)
+        ):
+            continue
+        for rung in range(1, 5):
             item_kind = kind
             if kind == "patterns_measurement":
                 item_kind = "patterns" if rung % 2 else "measurement"
             elif kind == "measurement_data":
                 item_kind = "measurement" if rung % 2 else "data"
             elif kind == "fractions_decimals_percentages":
-                item_kind = ("fractions","decimals","percentage","percentage")[rung-1]
+                item_kind = ("fractions", "decimals", "percentage", "percentage")[rung - 1]
             elif kind == "exponents_order":
                 item_kind = "exponents" if rung % 2 else "order_ops"
             elif kind == "integer_fraction":
                 item_kind = "fractions" if rung % 2 else "integers"
-            prompt,answer,distractors,explanation = _protocol_item_values(item_kind,grade,rung,rung)
+            prompt, answer, distractors, explanation = _protocol_item_values(
+                item_kind, grade, rung, rung
+            )
             word_problem = rung == 4
             if word_problem:
                 if item_kind == "place_value":
-                    prompt = prompt.replace("What is the value", "A learner writes the number shown. What is the value", 1)
-                elif item_kind in {"fractions","basic_fractions"}:
-                    expression=prompt.replace("Calculate ","",1).split(". Give",1)[0]
-                    left,right=expression.split(" + ",1)
-                    prompt=f"A recipe uses {left} cup of flour for one part and {right} cup for another. How much flour is needed altogether?"
+                    prompt = prompt.replace(
+                        "What is the value",
+                        "A learner writes the number shown. What is the value",
+                        1,
+                    )
+                elif item_kind in {"fractions", "basic_fractions"}:
+                    expression = prompt.replace("Calculate ", "", 1).split(". Give", 1)[0]
+                    left, right = expression.split(" + ", 1)
+                    prompt = (
+                        f"A recipe uses {left} cup of flour for one part and {right} "
+                        "cup for another. How much flour is needed altogether?"
+                    )
                 elif item_kind == "patterns":
-                    sequence=prompt.replace("Find the next number: ","",1).replace(", __.","")
-                    prompt=f"A repeating tile pattern has {sequence} tiles in its first four stages. How many tiles will be in the fifth stage?"
+                    sequence = prompt.replace("Find the next number: ", "", 1).replace(", __.", "")
+                    prompt = (
+                        f"A repeating tile pattern has {sequence} tiles in its first "
+                        "four stages. How many tiles will be in the fifth stage?"
+                    )
                 elif item_kind == "data":
-                    measure="median" if "median" in prompt else "mean"
-                    scores=prompt.replace("Find the median of: ","",1).replace("Find the mean of: ","",1).rstrip(".")
-                    prompt=f"Five learners' scores are {scores}. What is the {measure} score?"
+                    if grade < 7:
+                        measure = (
+                            "median" if "median" in prompt else
+                            ("mode" if "mode" in prompt else "mean")
+                        )
+                        scores=prompt.split(": ",1)[-1].rstrip(".")
+                        prompt=f"Five learners' scores are {scores}. What is the {measure}?"
                 elif item_kind == "algebra":
-                    equation=prompt.replace("Solve ","",1).rstrip(".")
-                    left,right=equation.split(" = ",1)
-                    coefficient,constant=left.split("x + ",1)
-                    prompt=f"A number is multiplied by {coefficient}, then {constant} is added. The result is {right}. What is the number?"
+                    equation = prompt.replace("Solve ", "", 1).rstrip(".")
+                    left, right = equation.split(" = ", 1)
+                    coefficient, constant = left.split("x + ", 1)
+                    prompt = (
+                        f"A number is multiplied by {coefficient}, then {constant} is "
+                        f"added. The result is {right}. What is the number?"
+                    )
                 elif item_kind == "algebra_expression":
-                    expression=prompt.replace("Simplify ","",1).rstrip(".")
-                    left,right=expression.split(" + ",1)
-                    prompt=f"A learner combines {left} and {right}. What is the simplified expression?"
+                    expression = prompt.replace("Simplify ", "", 1).rstrip(".")
+                    left, right = expression.split(" + ", 1)
+                    prompt = (
+                        f"A learner combines {left} and {right}. "
+                        "What is the simplified expression?"
+                    )
                 elif item_kind == "exponents":
-                    expression=prompt.replace("Evaluate ","",1).rstrip(".")
-                    base,exponent=expression.split("^",1)
-                    prompt=f"A pattern starts with 1 group and multiplies by {base} at each of {exponent} stages. How many groups are there after those stages?"
+                    expression = prompt.replace("Evaluate ", "", 1).rstrip(".")
+                    base, exponent = expression.split("^", 1)
+                    prompt = (
+                        f"A pattern starts with 1 group and multiplies by {base} at "
+                        f"each of {exponent} stages. How many groups are there after "
+                        "those stages?"
+                    )
                 elif item_kind == "order_ops":
-                    expression=prompt.replace("Calculate ","",1).rstrip(".")
-                    first,product=expression.split(" + ",1)
-                    packs,count=product.split(" × ",1)
-                    prompt=f"A classroom has {first} counters and {packs} packs with {count} counters in each pack. How many counters are there altogether?"
+                    expression = prompt.replace("Calculate ", "", 1).rstrip(".")
+                    first, product = expression.split(" + ", 1)
+                    packs, count = product.split(" × ", 1)
+                    prompt = (
+                        f"A classroom has {first} counters and {packs} packs with "
+                        f"{count} counters in each pack. How many counters are there "
+                        "altogether?"
+                    )
                 elif item_kind == "geometry":
-                    prompt = "A triangle has " + prompt.replace("Two angles in a triangle are ","",1)
-                elif item_kind == "measurement":
-                    pass
-                elif item_kind == "pythagoras":
-                    pass
-                elif item_kind == "multiply_divide" and not prompt.startswith("There are"):
-                    prompt = "A learner works out " + prompt
-                elif item_kind == "add_subtract" and not prompt.startswith("A class"):
-                    prompt = "A learner works out " + prompt
-                elif item_kind == "decimals" and not prompt.startswith("A bottle"):
-                    prompt = "A learner works out " + prompt
-                elif item_kind in {"ratio_percent","percentage"} and not prompt.startswith(("A recipe","A drink")):
-                    prompt = "A learner works out " + prompt
+                    prompt = "A triangle has " + prompt.replace(
+                        "Two angles in a triangle are ", "", 1
+                    )
+                elif item_kind in {"multiply_divide", "add_subtract", "decimals"}:
+                    if not prompt.startswith(("There are", "A class", "A bottle")):
+                        prompt = "A learner works out " + prompt
+                elif item_kind in {"ratio_percent", "percentage"}:
+                    if not prompt.startswith(("A recipe", "A drink")):
+                        prompt = "A learner works out " + prompt
             item_id = f"g{grade}_{block_id}_{form_seed}_{rung}"
-            items.append({
-                "id":item_id,"block_id":block_id,"block_title":title,"strand":strand,
-                "kind":item_kind,"rung":rung,"rung_grade":min(grade,max(2,grade-2+rung-1)),
-                "prompt":prompt,"answer":answer,                "options":_protocol_options(answer,distractors,form_seed+sum(map(ord,item_id))),
-                "explanation":explanation,"warmup":False,"challenge":False,"word_problem":word_problem,
-            })
-    for index in range(1,blueprint["extra"]+1):
-        kind = "multiply_divide"
-        prompt,answer,distractors,explanation = _protocol_item_values(kind,grade,4,index+2)
-        item_id=f"g{grade}_fluency_{form_seed}_{index}"
-        items.append({
-            "id":item_id,"block_id":"fluency","block_title":"Number fluency check",
-            "strand":"Numbers, Operations and Relationships","kind":kind,"rung":None,
-            "rung_grade":grade,"prompt":prompt,"answer":answer,
-            "options":_protocol_options(answer,distractors,form_seed+sum(map(ord,item_id))),"explanation":explanation,
-            "warmup":False,"challenge":False,"word_problem":False,
-        })
-    for index in range(1,blueprint["challenge"]+1):
-        kind = ("algebra","geometry")[index-1]
-        prompt,answer,distractors,explanation = _protocol_item_values(kind,grade,4,index+3)
-        item_id=f"g{grade}_challenge_{form_seed}_{index}"
-        items.append({
-            "id":item_id,"block_id":"challenge","block_title":"Optional challenge",
-            "strand":"Optional challenge","kind":kind,"rung":None,"rung_grade":grade,
-            "prompt":prompt,"answer":answer,            "options":_protocol_options(answer,distractors,form_seed+sum(map(ord,item_id))),
-            "explanation":explanation,"warmup":False,"challenge":True,"word_problem":False,
-        })
-    if len(items) != blueprint["items"]:
-        raise ValueError(f"Grade {grade} blueprint expected {blueprint['items']} items, got {len(items)}")
+            item = {
+                "id": item_id,
+                "block_id": block_id,
+                "block_title": title,
+                "strand": strand,
+                "kind": item_kind,
+                "rung": rung,
+                "rung_grade": min(grade, max(2, grade - 2 + rung - 1)),
+                "prompt": prompt,
+                "answer": answer,
+                "options": _protocol_options(
+                    answer, distractors, form_seed + sum(map(ord, item_id))
+                ),
+                "explanation": explanation,
+                "warmup": False,
+                "challenge": False,
+                "word_problem": word_problem,
+            }
+            if reference is not None:
+                add_atp_reference(item, reference)
+            core_items.append(item)
+
+    if assessment_date is not None:
+        for index, source_item in enumerate(core_items[:3], start=1):
+            kind = source_item["kind"]
+            prompt, answer, distractors, explanation = _protocol_item_values(
+                kind, grade, 1, index
+            )
+            item_id = f"g{grade}_warmup_{form_seed}_{index}"
+            warmup = {
+                "id": item_id,
+                "block_id": "warmup",
+                "block_title": "Warm-up",
+                "strand": "Warm-up",
+                "kind": kind,
+                "rung": index,
+                "rung_grade": max(2, grade - 3 + index),
+                "prompt": prompt,
+                "answer": answer,
+                "options": _protocol_options(
+                    answer, distractors, form_seed + sum(map(ord, item_id))
+                ),
+                "explanation": explanation,
+                "warmup": True,
+                "challenge": False,
+                "word_problem": False,
+            }
+            for key in ("atp_reference", "atp_term", "atp_week", "assessment_term", "assessment_week"):
+                if key in source_item:
+                    warmup[key] = source_item[key]
+            items.append(warmup)
+    items.extend(core_items)
+
+    fluency_topic = ATP_FLUENCY_TOPIC
+    if assessment_date is None or fluency_topic[:2] <= position:
+        for index in range(1, blueprint["extra"] + 1):
+            kind = "multiply_divide"
+            prompt, answer, distractors, explanation = _protocol_item_values(
+                kind, grade, 4, index + 2
+            )
+            item_id = f"g{grade}_fluency_{form_seed}_{index}"
+            item = {
+                "id": item_id,
+                "block_id": "fluency",
+                "block_title": "Number fluency check",
+                "strand": "Numbers, Operations and Relationships",
+                "kind": kind,
+                "rung": None,
+                "rung_grade": grade,
+                "prompt": prompt,
+                "answer": answer,
+                "options": _protocol_options(
+                    answer, distractors, form_seed + sum(map(ord, item_id))
+                ),
+                "explanation": explanation,
+                "warmup": False,
+                "challenge": False,
+                "word_problem": False,
+            }
+            add_atp_reference(item, fluency_topic)
+            items.append(item)
+
+    for index in range(1, blueprint["challenge"] + 1):
+        if assessment_date is not None and not challenge_topic_is_scheduled(
+            grade, index, *position
+        ):
+            continue
+        kind = ("algebra", "geometry")[index - 1]
+        prompt, answer, distractors, explanation = _protocol_item_values(
+            kind, grade, 4, index + 3
+        )
+        item_id = f"g{grade}_challenge_{form_seed}_{index}"
+        item = {
+            "id": item_id,
+            "block_id": "challenge",
+            "block_title": "Optional challenge",
+            "strand": "Optional challenge",
+            "kind": kind,
+            "rung": None,
+            "rung_grade": grade,
+            "prompt": prompt,
+            "answer": answer,
+            "options": _protocol_options(
+                answer, distractors, form_seed + sum(map(ord, item_id))
+            ),
+            "explanation": explanation,
+            "warmup": False,
+            "challenge": True,
+            "word_problem": False,
+        }
+        add_atp_reference(item, ATP_CHALLENGE_TOPICS[grade][index - 1])
+        items.append(item)
+
+    if assessment_date is None and len(items) != blueprint["items"]:
+        raise ValueError(
+            f"Grade {grade} blueprint expected {blueprint['items']} items, got {len(items)}"
+        )
     return items
 
 # -----------------------------------------------------------------------------
@@ -1287,6 +1483,11 @@ def db():
         conn.close()
 
 def now(): return datetime.now(timezone.utc).isoformat()
+
+def south_african_today() -> date:
+    return datetime.now(timezone.utc).astimezone(
+        timezone(timedelta(hours=2))
+    ).date()
 
 def hash_password(password: str, salt: Optional[bytes] = None) -> str:
     salt = salt or secrets.token_bytes(16)
@@ -1672,9 +1873,15 @@ def protocol_item_html(item: dict) -> str:
         else ("Optional challenge" if item["challenge"] else "Number fluency check")
     )
     marker = '<span class="tag">Word problem</span>' if item["word_problem"] else ""
+    atp_reference = ""
+    if "atp_reference" in item:
+        atp_reference = (
+            f'<p class="muted">ATP: Term {item["atp_term"]}, week '
+            f'{item["atp_week"]} — {esc(item["atp_reference"])}</p>'
+        )
     return (
         f'<article class="protocol-question"><p><b>{esc(rung)}</b> {marker}</p>'
-        f'<p>{esc(item["prompt"])}</p>{options}'
+        f'{atp_reference}<p>{esc(item["prompt"])}</p>{options}'
         f'<label>Optional: show or explain your method<textarea class="work-area" name="method_{esc(item["id"])}" maxlength="2000"></textarea></label></article>'
     )
 
@@ -1683,9 +1890,23 @@ def protocol_assessment_body(sitting: sqlite3.Row, request: Request) -> str:
     warmups = [item for item in items if item["warmup"]]
     challenges = [item for item in items if item["challenge"]]
     extras = [item for item in items if item["block_id"]=="fluency"]
+    atp_position_item = next(
+        (item for item in items if "assessment_term" in item),
+        None,
+    )
+    atp_position_notice = (
+        f'<div class="notice"><b>ATP schedule window:</b> Term '
+        f'{atp_position_item["assessment_term"]}, Week '
+        f'{atp_position_item["assessment_week"]}. Topics are selected by '
+        "planned pacing, not confirmed classroom coverage.</div>"
+        if atp_position_item
+        else ""
+    )
     blocks = []
     for block_id,title,strand in (block[:3] for block in PROTOCOL_BLUEPRINT[sitting["grade"]]["blocks"]):
         block_items = [item for item in items if item["block_id"]==block_id]
+        if not block_items:
+            continue
         body = "".join(protocol_item_html(item) for item in block_items)
         blocks.append(
             f'<section class="protocol-block"><h2>{esc(title)}</h2><p class="notice">Prototype ladder rule: two consecutive incorrect visible items create a need for investigation and later items are not scored as attempts. A teacher should verify this with classroom evidence.</p>{body}</section>'
@@ -1699,7 +1920,6 @@ def protocol_assessment_body(sitting: sqlite3.Row, request: Request) -> str:
             for value,label in (("easy","Easy"),("ok","OK"),("hard","Hard"))
         )
         reflections.append(f'<fieldset class="protocol-block"><legend>{esc(strand)}</legend>{controls}</fieldset>')
-    grade_spec = PROTOCOL_BLUEPRINT[sitting["grade"]]
     extras_section = f'<section class="protocol-block"><h2>Number fluency check</h2>{extras_html}</section>' if extras else ""
     challenge_section = (
         f'<section class="protocol-block"><h2>Optional challenge</h2><p>Try these if time permits; they do not count against the sub-skill scores.</p>{challenge_html}</section>'
@@ -1707,9 +1927,11 @@ def protocol_assessment_body(sitting: sqlite3.Row, request: Request) -> str:
     )
     return (
         f'<div class="protocol-sheet"><section class="hero"><h1>Grade {sitting["grade"]} mathematics diagnostic</h1>'
-        f'<p>{grade_spec["items"]} items · Suggested time: {sitting["target_minutes"]} minutes</p>'
+        f'<p>{len(items)} items · Suggested time: {sitting["target_minutes"]} minutes</p>'
         f'<p>Started {esc(format_assessment_time(sitting["started_at"]))}. Complete this in one sitting.</p></section>'
-        '<div class="notice"><b>Draft assessment:</b> These generated questions are not CAPS-validated. Educators must review items and scoring before classroom use. '
+        f'{atp_position_notice}<div class="notice"><b>ATP pacing:</b> Questions are limited to topics scheduled by the assessment date in the {esc(ATP_SOURCE)}. '
+        'This is planned pacing, not confirmation of what a particular class has completed.</div>'
+        '<div class="notice"><b>Draft assessment:</b> These generated questions are not validated by a mathematics specialist. Educators must review items and scoring before classroom use. '
         'Warm-up questions are not scored. On each ladder, a two-item consecutive stop is provisional and must be checked with varied classroom tasks. Answer every visible item and, where helpful, explain your method.</div>'
         f'<form method="post" action="/protocol-assessment/submit">{csrf_field(request)}'
         f'<input type="hidden" name="sitting_id" value="{sitting["id"]}">'
@@ -1921,8 +2143,18 @@ def create_protocol_sitting(user_id: int, grade: int) -> int:
     blueprint = PROTOCOL_BLUEPRINT.get(grade)
     if not blueprint:
         raise HTTPException(400,"Protocol assessments are available for Grades 4 to 9")
+    assessment_date = south_african_today()
     form_seed = secrets.randbelow(1_000_000)
-    items = protocol_assessment_items(grade, form_seed)
+    try:
+        items = protocol_assessment_items(grade, form_seed, assessment_date)
+    except ValueError as exc:
+        raise HTTPException(503, str(exc)) from exc
+    if not any(not item["warmup"] for item in items):
+        raise HTTPException(400, "No topics are scheduled for this grade by today's date.")
+    target_minutes = max(
+        10,
+        math.ceil(blueprint["minutes"] * len(items) / blueprint["items"]),
+    )
     with db() as c:
         active = c.execute(
             "SELECT id FROM protocol_sittings WHERE user_id=? AND status='in_progress' ORDER BY id DESC LIMIT 1",
@@ -1932,7 +2164,7 @@ def create_protocol_sitting(user_id: int, grade: int) -> int:
             return active["id"]
         cur = c.execute(
             "INSERT INTO protocol_sittings(user_id,grade,target_minutes,status,started_at,items_json) VALUES(?,?,?,'in_progress',?,?)",
-            (user_id,grade,blueprint["minutes"],now(),json.dumps(items)),
+            (user_id,grade,target_minutes,now(),json.dumps(items)),
         )
         return cur.lastrowid
 
@@ -1961,6 +2193,8 @@ def score_protocol_sitting(items: list[dict], form: Any, grade: int) -> tuple[di
             [item for item in items if item["block_id"]==block_id],
             key=lambda item:item["rung"],
         )
+        if not ladder:
+            continue
         wrong_in_row = 0
         first_break = None
         correct_count = 0
@@ -1981,17 +2215,23 @@ def score_protocol_sitting(items: list[dict], form: Any, grade: int) -> tuple[di
                     first_break = item["rung_grade"]
                 if outcome["status"] == "not_attempted":
                     outcome["error_code"] = "N"
+        secure_threshold = math.ceil(len(ladder) * 0.75)
+        mixed_threshold = math.ceil(len(ladder) * 0.5)
         status = (
             "Secure evidence"
-            if correct_count >= 3
-            else ("Mixed evidence - check again" if correct_count == 2 else "Needs investigation")
+            if correct_count >= secure_threshold
+            else (
+                "Mixed evidence - check again"
+                if correct_count >= mixed_threshold
+                else "Needs investigation"
+            )
         )
         block_results.append({
             "block_id":block_id,
             "title":title,
             "strand":strand,
             "correct":correct_count,
-            "out_of":4,
+            "out_of":len(ladder),
             "status":status,
             "lowest_broken_rung":first_break,
             "items":[item["id"] for item in ladder],
@@ -3260,8 +3500,31 @@ def protocol_assessment(request:Request):
     if grade not in PROTOCOL_BLUEPRINT:
         raise HTTPException(400,"Your account must have a Grade 4 to 9 set for this assessment")
     blueprint=PROTOCOL_BLUEPRINT[grade]
+    assessment_date=south_african_today()
+    try:
+        assessment_term,assessment_week=atp_position_for_date(grade,assessment_date)
+        preview_items=protocol_assessment_items(grade,0,assessment_date)
+    except ValueError as exc:
+        raise HTTPException(503,str(exc)) from exc
+    topic_titles=list(dict.fromkeys(
+        item["atp_reference"]
+        for item in preview_items
+        if not item["warmup"]
+        and not item["challenge"]
+        and item["block_id"]!="fluency"
+        and item.get("atp_reference")
+    ))
+    topic_list=(
+        "<ul>"+"".join(f"<li>{esc(title)}</li>" for title in topic_titles)+"</ul>"
+        if topic_titles else "<p>No topics are scheduled yet for this grade.</p>"
+    )
     start_label="Start a new diagnostic sitting" if completed_sittings else "Begin diagnostic sitting"
-    body=f'''<section class="hero"><h1>Grade {grade} mathematics diagnostic</h1><p>Take this diagnostic again whenever you are ready. Each completed sitting is saved as a separate dated report.</p></section><div class="notice"><b>Draft items:</b> This generated item set has not been validated by a CAPS mathematics specialist. Do not use the estimates for grades, placement, or other consequential decisions.</div><div class="notice"><b>Blueprint review:</b> The protocol's item totals and priority blocks imply more than its approximate 50–60% Numbers weighting in Grades 4–6. This draft preserves the stated counts and listed blocks; reconcile the weighting before piloting.</div><div class="card"><h2>Before you begin</h2><ul><li>{blueprint["items"]} maximum items; suggested time {blueprint["minutes"]} minutes.</li><li>Items include multiple-choice responses and an optional method explanation.</li><li>Warm-up items build confidence and are not scored.</li><li>The two-consecutive-error ladder rule is a prototype stop/needs-review signal, not a diagnosis.</li><li>Complete the end-of-sitting reflection.</li><li>The system records start and submission time. You can resume an unfinished sitting, but its elapsed time includes any pause.</li></ul><form method="post" action="/protocol-assessment/start">{csrf_field(request)}<button type="submit">{start_label}</button></form></div>{history_section}'''
+    start_form=(
+        f'<form method="post" action="/protocol-assessment/start">'
+        f'{csrf_field(request)}<button type="submit">{start_label}</button></form>'
+        if topic_titles else ""
+    )
+    body=f'''<section class="hero"><h1>Grade {grade} mathematics diagnostic</h1><p>Take this diagnostic again whenever you are ready. Each completed sitting is saved as a separate dated report.</p></section><div class="notice"><b>ATP pacing:</b> On {esc(assessment_date.isoformat())}, the official school calendar places this assessment in Term {assessment_term}, Week {assessment_week}. Questions are limited to ATP topics scheduled by that point; this reflects planned pacing, not confirmed classroom coverage. See the <a href="{esc(SCHOOL_CALENDAR_SOURCE)}" target="_blank" rel="noopener noreferrer">South African school calendar</a>.</div><div class="card"><h2>Topics in this sitting ({len(preview_items)} questions)</h2>{topic_list}</div><div class="notice"><b>Draft items:</b> The generated items are mapped to {esc(ATP_SOURCE)} but have not been validated by a mathematics specialist. Do not use the estimates for grades, placement, or other consequential decisions.</div><div class="notice"><b>Blueprint review:</b> The protocol's item totals and priority blocks imply more than its approximate 50–60% Numbers weighting in Grades 4–6. The topic and date filter preserves the listed blocks only when they are scheduled; reconcile the weighting before piloting.</div><div class="card"><h2>Before you begin</h2><ul><li>Up to {blueprint["items"]} items; suggested time varies with the topics included.</li><li>Items include multiple-choice responses and an optional method explanation.</li><li>Warm-up items build confidence and are not scored.</li><li>The two-consecutive-error ladder rule is a prototype stop/needs-review signal, not a diagnosis.</li><li>Complete the end-of-sitting reflection.</li><li>The system records start and submission time. You can resume an unfinished sitting, but its elapsed time includes any pause.</li></ul>{start_form}</div>{history_section}'''
     return page("Protocol assessment",body,user,request)
 
 @app.post("/protocol-assessment/start")
