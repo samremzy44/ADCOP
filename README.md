@@ -20,6 +20,24 @@ route redirects to the protocol diagnostic. Learners can view their dated
 report history, while linked educators and administrators can review completed
 reports from `/educator/protocol-summary`.
 
+### How DBE trackers and ATP inform the diagnostic
+
+The `Tracker/` folder contains DBE tracker and Annual Teaching Plan (ATP)
+documents for curriculum reference. The application does not parse these PDFs
+at runtime. Instead, the protocol diagnostic uses a maintained grade-and-topic
+crosswalk in `adcop_prototype/adcop_prototype/atp_curriculum.py`, mapped to the
+2023/24 Multigrade Mathematics ATP. When a learner starts a test, the
+assessment date is mapped to a term and week using the configured South
+African school calendar. The diagnostic includes core topics scheduled by
+that point, and only includes fluency and challenge items when their mapped
+ATP topics are scheduled. ATP topic, term and week references are shown with
+the questions.
+
+This provides curriculum sequencing and planned-pacing context; it does not
+confirm what a particular class has taught or what an individual learner has
+mastered. Questions are generated prototype items, not validated DBE test
+items, and require curriculum-specialist review before classroom use.
+
 Registration starts with a learner or educator choice. Educators can search the
 official school masterlist by name or EMIS code, confirm the school and province,
 and request access with a separate educator form. Requests remain pending until
